@@ -1034,7 +1034,8 @@ int udco_new_peer(struct ldco_context *dco, uint32_t peer_id, uint32_t tx_id,
 		/* same (rx_id, socket) as an existing peer would make one
 		 * of the two unreachable — reject, like the kernel
 		 */
-		if (t->used && t->rx_id == rx_id && t->sockfd == socket_fd)
+		if (t->used && t->rx_id == (rx_id & 0xFFFFFF) &&
+		    t->sockfd == socket_fd)
 			return -EEXIST;
 		if (!t->used && !p)
 			p = t;
