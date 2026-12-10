@@ -10,8 +10,13 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <netinet/in.h>
 #include <sys/socket.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,7 +96,7 @@ typedef struct ldco_socket ldco_socket_t;
  * @user_data pointer is the one passed to ldco_new().
  *
  * ldco_process_events() called from within a callback does nothing and
- * returns -EBUSY.
+ * returns -EBUSY.  ldco_free() must not be called from within a callback.
  * Calling ldco_del_peer() from within peer_del() is permitted.
  * Calling ldco_get_peer_stats() from within any callback is silently
  * ignored (the lock guard returns 0 without sending the request).
@@ -114,7 +119,8 @@ struct ldco_callbacks {
 	/**
 	 * Kernel requests a key rotation for this peer.
 	 * The caller should install a new key in the secondary slot and,
-	 * once ready, call ldco_swap_keys().
+	 * once ready, call ldco_swap_keys().  @key_id is -1 on Windows,
+	 * whose driver does not report it.
 	 */
 	void (*key_swap_needed)(uint32_t peer_id, int key_id, void *user_data);
 
@@ -167,6 +173,37 @@ struct ldco_callbacks {
 
 /** Opaque library handle */
 typedef struct ldco_context ldco_context_t;
+
+/*
+ * Windows
+ * -------
+ * On Windows libdco drives the ovpn-dco-win driver (multisocket ABI,
+ * OVPN_IOCTL_MP_START_VPN_V3 and OVPN_IOCTL_MP_NEW_PEER_V3).  It always runs
+ * the adapter in multi-peer mode, whatever @mode ldco_new() gets: a client
+ * is a multi-peer interface with one peer, and reaches networks through it
+ * with ldco_route_add().  The same routes are the driver's source check on
+ * received packets, so a client that takes traffic from anywhere needs
+ * 0.0.0.0/0 and ::/0 routed to its server.  Unlike P2P mode, MP mode does
+ * not keep the server's own address out of the tunnel: the application
+ * must add a host route to the server through the physical gateway.  The
+ * adapter shows connected from ldco_new() until ldco_free().  Peers live
+ * on owned UDP sockets only.  There is no userspace backend:
+ * ldco_userspace_attach_tun_fd() returns -EOPNOTSUPP and the other tun
+ * calls do nothing.  Peer stats count bytes; the packet counters are 0.
+ * ldco_del_key() does nothing, as the driver cannot delete a key:
+ * ldco_new_key() into the slot replaces it.  A peer's @rx_id and remote
+ * belong to its socket: peers on different sockets may share them, and on
+ * one socket a duplicate is refused (-EEXIST).
+ *
+ * ldco_new() does not create an adapter on Windows: it opens an existing
+ * ovpn-dco adapter, each of which one process at a time can hold.
+ * @ifname names it by friendly name ("OpenVPN Data Channel Offload") or
+ * by GUID ("{...}"), and is -EBUSY if that adapter is in use.  NULL or ""
+ * takes the first free one; -EBUSY if all are in use, -ENODEV if there is
+ * none, -EINVAL if @ifname is not UTF-8.  The driver refuses a process
+ * without the rights the same way as an adapter in use, so that is -EBUSY
+ * too.  ldco_get_ifname() and ldco_get_ifindex() tell which one it got.
+ */
 
 /*
  * Backend selection
@@ -235,7 +272,8 @@ int ldco_userspace_attach_tun_fd(int fd);
  * @mode, opens a generic-netlink socket and subscribes to kernel event
  * notifications.
  *
- * @ifname     interface name to create (e.g. "tun0")
+ * @ifname     interface name to create (e.g. "tun0"); on Windows, the
+ *             adapter to open, or NULL for any free one (see "Windows")
  * @mode       LDCO_MODE_P2P for client/p2p, LDCO_MODE_MP for server
  * @cbs        callback table; individual entries may be NULL
  * @user_data  opaque pointer forwarded verbatim to every callback
@@ -244,6 +282,30 @@ int ldco_userspace_attach_tun_fd(int fd);
  */
 ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 		       const struct ldco_callbacks *cbs, void *user_data);
+
+#ifdef _WIN32
+/**
+ * ldco_new_handle - initialise the library on an adapter opened elsewhere
+ *
+ * Windows only.  As ldco_new(), but on @dev, an ovpn-dco device that
+ * another process opened (GENERIC_READ | GENERIC_WRITE,
+ * FILE_FLAG_OVERLAPPED) and let this one inherit: a privileged service
+ * opens the device, and a process without privileges drives it, since the
+ * rights come with the handle.  libdco takes ownership of @dev and closes
+ * it in ldco_free(), also when this call fails.  libdco sets the device's
+ * mode: the process that opened it must not.
+ *
+ * libdco does not learn which adapter @dev is: ldco_get_ifname() returns
+ * "" and ldco_get_ifindex() 0.  The process that opened it knows.
+ *
+ * @return  allocated handle on success; NULL on failure with errno set:
+ *          EINVAL if @dev is not an overlapped ovpn-dco device handle,
+ *          EALREADY if its mode is already set
+ */
+ldco_context_t *ldco_new_handle(void *dev, ldco_mode_t mode,
+				const struct ldco_callbacks *cbs,
+				void *user_data);
+#endif
 
 /**
  * ldco_free - destroy the ovpn interface and release all resources
@@ -258,6 +320,30 @@ void ldco_free(ldco_context_t *dco);
 /* ------------------------------------------------------------------ */
 
 /**
+ * What an event loop waits on for library events: a file descriptor that
+ * becomes readable on Linux, an event HANDLE that becomes signaled on
+ * Windows.
+ */
+#ifdef _WIN32
+typedef void *ldco_wait_handle_t; /* HANDLE */
+#else
+typedef int ldco_wait_handle_t;
+#endif
+
+/**
+ * ldco_get_wait_handle - return what to wait on for library events
+ *
+ * On Linux, the fd ldco_get_fd() returns.  On Windows, a manual-reset event
+ * HANDLE for WaitForMultipleObjects() or MsgWaitForMultipleObjects(); the
+ * library resets it in ldco_process_events().  Either way, call
+ * ldco_process_events() when it fires.  It covers the backend's own events
+ * and every socket opened with ldco_udp_open().
+ *
+ * @return  the fd or HANDLE; -1 (Linux) or NULL (Windows) on error
+ */
+ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco);
+
+/**
  * ldco_get_fd - return the file descriptor to poll for library events
  *
  * Add the returned fd to an event loop (epoll, poll, select, …) and
@@ -265,11 +351,31 @@ void ldco_free(ldco_context_t *dco);
  * backend's own events and every owned socket (UDP sockets, TCP listeners
  * and TCP connections), so those sockets need no polling of their own.  It
  * also becomes readable when a TCP connection fails outside
- * ldco_process_events(), so that socket_closed can report it.
+ * ldco_process_events(), so that socket_closed can report it.  Linux only:
+ * on Windows use ldco_get_wait_handle().
  *
- * @return  fd ≥ 0, or -1 on error
+ * @return  fd ≥ 0, or -1 on error (always -1 on Windows)
  */
 int ldco_get_fd(ldco_context_t *dco);
+
+/**
+ * ldco_get_ifname - return the name of the interface
+ *
+ * The name given to ldco_new() on Linux; on Windows, the friendly name of
+ * the adapter ldco_new() opened (UTF-8).  Valid until ldco_free().
+ */
+const char *ldco_get_ifname(ldco_context_t *dco);
+
+/**
+ * ldco_get_ifindex - return the interface index of the interface
+ *
+ * For the routing and address calls of the OS (rtnetlink, the IP Helper
+ * API).  The userspace backend's tun device may not exist yet
+ * (ldco_userspace_defer_tun()), and then the index is 0.
+ *
+ * @return  the index, or 0 if unknown
+ */
+unsigned int ldco_get_ifindex(ldco_context_t *dco);
 
 /**
  * ldco_process_events - read and dispatch pending events
@@ -304,6 +410,15 @@ int ldco_process_events(ldco_context_t *dco);
  * a 2-byte big-endian length prefix.  The library adds and removes the
  * prefix and keeps one ordered send queue per connection, so the
  * consumer only ever sees whole packets.
+ *
+ * Windows (ovpn-dco-win): owned UDP sockets are the only transport, and
+ * ldco_tcp_listen() and ldco_tcp_connect() fail with EOPNOTSUPP.  The
+ * driver creates each socket and carries its control packets over the
+ * device handle; there is no fd, so socket_created never fires and @bufsize
+ * is ignored.  The driver's own limit on open sockets (OVPN_MP_MAX_SOCKETS
+ * in its uapi header) is at most LDCO_MAX_SOCKETS; ldco_udp_open() fails
+ * with EMFILE at it.  ldco_socket_close() waits for the driver to close the
+ * socket, up to 5 seconds, so its port is free when it returns.
  */
 
 /**
@@ -317,7 +432,8 @@ int ldco_process_events(ldco_context_t *dco);
  * @bufsize  send and receive buffer size in bytes; 0 leaves the defaults
  *
  * @return  the socket, or NULL with errno set: EMFILE when the context
- *          already holds LDCO_MAX_SOCKETS sockets
+ *          already holds LDCO_MAX_SOCKETS sockets, or on Windows once
+ *          the driver's limit is reached (below)
  */
 ldco_socket_t *ldco_udp_open(ldco_context_t *dco, uint16_t port, int bufsize);
 
@@ -358,7 +474,8 @@ ldco_socket_t *ldco_tcp_connect(ldco_context_t *dco, const struct sockaddr *dst,
  * that are still open, peers or not.
  *
  * @return  0; -EBUSY while the socket has peers; -EBADF if it is not open;
- *          -EINVAL if it belongs to another context
+ *          -EINVAL if it belongs to another context; on Windows, the
+ *          driver's error if it cannot close the socket (still open)
  */
 int ldco_socket_close(ldco_context_t *dco, ldco_socket_t *sock);
 
@@ -477,9 +594,10 @@ int ldco_del_peer(ldco_context_t *dco, uint32_t peer_id);
  * host route and need not be added.  Entries are removed automatically
  * when their peer is deleted.
  *
- * Userspace backend only: the kernel backend resolves routes through the
- * system routing table (install the route with the peer's VPN address as
- * next-hop), so this call is a no-op there and returns 0.
+ * Userspace backend and Windows: the Linux kernel backend resolves routes
+ * through the system routing table (install the route with the peer's VPN
+ * address as next-hop), so this call is a no-op there and returns 0.  On
+ * Windows it adds a driver iroute (OVPN_IOCTL_MP_ADD_IROUTE).
  *
  * @return  0 on success, negative errno on failure
  */
