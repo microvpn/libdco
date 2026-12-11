@@ -58,6 +58,15 @@ test_sockets = executable('test-sockets',
   build_by_default    : false)
 test('sockets', test_sockets, timeout : 60)
 
+test_peers = executable('test-peers',
+  sources             : ['tests/test_peers.c'],
+  include_directories : inc,
+  link_with           : libdco,
+  dependencies        : crypto_deps,
+  c_args              : crypto_c_args,
+  build_by_default    : false)
+test('peers', test_peers, timeout : 120)
+
 # Optional: a minimal example / smoke-test binary (not installed)
 if get_option('examples')
   executable('dco-version',

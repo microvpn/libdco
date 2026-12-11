@@ -68,7 +68,9 @@ ordered send queue per connection that control and data packets share. A
 connection that fails or closes is reported once through the `socket_closed`
 callback; the application then deletes its peer and closes the socket.
 
-udco currently supports AES-GCM keys and up to 32 peers per interface.
+udco currently supports AES-GCM keys and up to 65536 peers per interface
+(the build-time `UDCO_MAX_PEERS`, at most 1048576); its tables grow with the
+peers actually configured.
 
 ## Usage
 
