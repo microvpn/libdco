@@ -26,7 +26,11 @@
 #include <winioctl.h>
 #include <initguid.h> /* define, not declare, the two GUIDs below */
 #include <devguid.h> /* GUID_DEVCLASS_NET */
-#include <ndisguid.h> /* GUID_DEVINTERFACE_NET */
+#ifdef __MINGW32__
+#include <ddk/ndisguid.h> /* GUID_DEVINTERFACE_NET */
+#else
+#include <ndisguid.h>
+#endif
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <iphlpapi.h>

@@ -13,12 +13,10 @@ is_windows = host_machine.system() == 'windows'
 inc = include_directories('include', 'src')
 
 if is_windows
-    if cc.get_id() != 'msvc'
-        error('Windows builds use MSVC (run meson with --vsenv)')
-    endif
-    # Windows: the ovpn-dco-win driver does the data plane, so there is no
-    # netlink and no crypto library.  src/win/ovpn-dco.h is the driver's
-    # uapi header (MIT, see src/win/COPYRIGHT.MIT).
+    # Windows, with MSVC or mingw-w64: the ovpn-dco-win driver does the
+    # data plane, so there is no netlink and no crypto library.
+    # src/win/ovpn-dco.h is the driver's uapi header (MIT, see
+    # src/win/COPYRIGHT.MIT).
     # src/win/libdco.def lists the exports: MSVC exports nothing unmarked.
     sources  = ['src/dco_win.c']
     c_args   = ['-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AND_MEAN']
