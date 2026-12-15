@@ -13,9 +13,9 @@
  * udco's epoll set) and an eventfd sit in one epoll set, ev_fd, which
  * ldco_get_fd() returns.  ldco_process_events() runs one pass over it:
  * backend events go to the backend; a readable UDP socket is drained
- * through udco_rx_socket(), which decrypts data packets itself (userspace
- * backend) and hands control packets to the consumer's control_rx
- * callback; a listener accepts; a TCP connection finishes its connect,
+ * through udco_rx_socket(), which stages data packets for udco's crypto
+ * workers (userspace backend) and hands control packets to the consumer's
+ * control_rx callback; a listener accepts; a TCP connection finishes its connect,
  * flushes its send queue and reads its stream.
  *
  * Over TCP every packet carries the 2-byte length prefix.  The
@@ -659,6 +659,8 @@ int ldco_events_run(struct ldco_context *dco,
 			break;
 		}
 	}
+	if (dco->udco)
+		udco_rx_flush(dco);
 	tcp_report_dead(dco);
 	dco->in_events = false;
 

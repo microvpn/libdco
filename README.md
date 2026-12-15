@@ -106,6 +106,13 @@ callback; the application then deletes its peer and closes the socket.
 
 udco currently supports AES-GCM keys and up to 32 peers per interface.
 
+udco runs its data plane on threads, in the pipeline of wireguard-go: a tun
+reader thread, and one crypto worker per CPU that encrypts and decrypts
+batches of packets in parallel. Packets of a peer still leave in order, and
+the API keeps its contract: it is called from one thread, and callbacks fire
+only from `ldco_process_events()`. `LIBDCO_THREADS=<n>` sets the number of
+crypto workers.
+
 ## Usage
 
 ```c

@@ -841,6 +841,8 @@ void ldco_free(ldco_context_t *dco)
 {
 	if (!dco)
 		return;
+	if (dco->udco)
+		udco_stop(dco); /* nothing sends once the sockets close */
 	ldco_events_free(dco); /* owned sockets, before the backend goes */
 	if (dco->udco) {
 		udco_free(dco);

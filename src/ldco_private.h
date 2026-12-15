@@ -202,6 +202,8 @@ int ldco_nl_recvmsgs(struct ldco_context *dco, const char *prefix);
 /* ------------------------------------------------------------------ */
 
 int udco_init(struct ldco_context *dco);
+/* Quiesce the data plane threads; before the owned sockets close */
+void udco_stop(struct ldco_context *dco);
 void udco_free(struct ldco_context *dco);
 int udco_get_fd(struct ldco_context *dco);
 int udco_process_events(struct ldco_context *dco);
@@ -223,8 +225,12 @@ int udco_new_key(struct ldco_context *dco, uint32_t peer_id, int key_id,
 int udco_swap_keys(struct ldco_context *dco, uint32_t peer_id);
 int udco_del_key(struct ldco_context *dco, uint32_t peer_id,
 		 ldco_key_slot_t slot);
+/* Stage a data packet for the crypto workers; udco_rx_flush() submits
+ * what is staged, at the end of every event pass
+ */
 int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 	    size_t len, const struct sockaddr *src, socklen_t srclen);
+void udco_rx_flush(struct ldco_context *dco);
 /* A drained datagram that is not a data packet, for udco_rx_socket() */
 typedef void (*udco_control_cb)(int socket_fd, const uint8_t *pkt, size_t len,
 				const struct sockaddr *src, socklen_t srclen,
