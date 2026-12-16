@@ -68,9 +68,11 @@ else
     endif
 
     sources = ['src/udco.c', 'src/socket.c', 'src/udco_udp.c',
+               'src/udco_pktio.c',
                'src/udco_udp_linux.c', 'src/udco_linux.c',
                'src/socket_linux.c']
-    deps    = crypto_deps
+    # the packet interface takes packets from another thread
+    deps    = crypto_deps + [dependency('threads')]
     if get_option('userspace_only')
         # udco alone: neither the kernel backend nor libnl
         sources += ['src/dco_userspace_only.c']
@@ -158,6 +160,13 @@ else
       include_directories : inc,
       build_by_default    : false)
     test('udco-udp', test_udco_udp)
+    test_packet_io = executable('test-packet-io',
+      sources             : ['tests/test_packet_io.c'],
+      include_directories : inc,
+      link_with           : libdco,
+      dependencies        : [dependency('threads')],
+      build_by_default    : false)
+    test('packet-io', test_packet_io, timeout : 60)
 endif
 
 # Optional: a minimal example / smoke-test binary (not installed)

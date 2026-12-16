@@ -261,6 +261,61 @@ void ldco_userspace_defer_tun(void);
  */
 int ldco_userspace_attach_tun_fd(int fd);
 
+#ifndef _WIN32
+/**
+ * struct ldco_packet_io - the tunnel as callbacks instead of a tun fd
+ *
+ * For an embedder whose system hands it packets rather than a descriptor,
+ * such as a NetworkExtension packet tunnel provider on Darwin.  All three
+ * run on the thread that calls ldco_process_events(), from inside it.
+ *
+ * @rx        a decrypted IP packet for the tunnel; @pkt is only valid during
+ *            the call.  Required.
+ * @rx_done   the event pass that called @rx is over: the time to hand the
+ *            packets gathered since the last @rx_done to the system in one
+ *            go.  May be NULL.
+ * @tx_ready  ldco_userspace_tx() returned -EAGAIN since the queue was last
+ *            emptied, and there is room again.  May be NULL.
+ */
+struct ldco_packet_io {
+	void (*rx)(const uint8_t *pkt, size_t len, void *user_data);
+	void (*rx_done)(void *user_data);
+	void (*tx_ready)(void *user_data);
+};
+
+/**
+ * ldco_userspace_set_packet_io - run the userspace data plane without a tun
+ *
+ * Userspace backend only, not on Windows.  Call before ldco_new(): every
+ * userspace engine created from then on exchanges the tunnel's packets
+ * through @io instead of a tun device, takes no tun fd
+ * (ldco_userspace_attach_tun_fd() is -EBUSY) and leaves addresses, routes
+ * and MTU to the embedder.  Each engine keeps a copy of @io and @user_data,
+ * so a later call changes nothing for an engine already up.  NULL goes back
+ * to a tun device for the engines created next.
+ *
+ * Process-global, as the tun fd is: one engine per process.  ldco_new()
+ * fails with EBUSY while another engine is up on the packet interface.
+ */
+void ldco_userspace_set_packet_io(const struct ldco_packet_io *io,
+				  void *user_data);
+
+/**
+ * ldco_userspace_tx - hand the engine an IP packet to encrypt and send
+ *
+ * The packet interface's other direction.  @pkt is copied into a queue the
+ * engine empties on its next event pass, which this call triggers: the fd
+ * from ldco_get_fd() becomes readable.  May be called from any thread, also
+ * while another one creates, runs or frees the engine.
+ *
+ * @return  0 on success; -EAGAIN when the queue is full: the packet was not
+ *          taken, and tx_ready is called once there is room; -ENODEV when
+ *          no engine with a packet interface is up; -EMSGSIZE for a packet
+ *          over 4096 bytes; -EINVAL for none
+ */
+int ldco_userspace_tx(const uint8_t *pkt, size_t len);
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                            */
 /* ------------------------------------------------------------------ */

@@ -4,7 +4,9 @@
  * recvmmsg() socket drain
  *
  * The tun and the timer sit in udco's own epoll set, which udco_get_fd()
- * hands to socket.c's event loop as the backend's fd.
+ * hands to socket.c's event loop as the backend's fd.  With the packet
+ * interface (udco_pktio.c) there is no tun: an eventfd in the set tells of
+ * packets the embedder queued.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -18,16 +20,19 @@
 #include <string.h>
 
 #include <linux/if_tun.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/timerfd.h>
 
 #include "udco_os.h"
+#include "udco_pktio.h"
 #include "udco_udp.h"
 
 struct udco_os {
 	int tun_fd;
 	int epoll_fd;
 	int timer_fd;
+	int pktio_fd; /* eventfd: the packet interface has packets queued */
 };
 
 /*
@@ -69,6 +74,10 @@ int ldco_userspace_attach_tun_fd(int fd)
 	}
 
 	struct udco_os *o = udco_os_of(g_engine);
+
+	if (o->pktio_fd >= 0)
+		return -EBUSY; /* the packet interface takes the tun's place */
+
 	int fl = fcntl(fd, F_GETFL, 0);
 
 	if (fl >= 0)
@@ -125,6 +134,16 @@ static int tun_open(const char *ifname)
 	return fd;
 }
 
+static void pktio_wake(void *arg)
+{
+	struct udco_os *o = arg;
+	uint64_t one = 1;
+
+	if (write(o->pktio_fd, &one, sizeof(one)) < 0) {
+		/* the counter is saturated: a wake-up is pending */
+	}
+}
+
 int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 {
 	struct udco_os *o = calloc(1, sizeof(*o));
@@ -132,9 +151,14 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 
 	if (!o)
 		return -ENOMEM;
-	o->tun_fd = o->epoll_fd = o->timer_fd = -1;
+	o->tun_fd = o->epoll_fd = o->timer_fd = o->pktio_fd = -1;
 
-	if (g_pending_tun_fd >= 0) {
+	if (pktio_wanted()) {
+		/* the embedder moves the packets: no tun at all */
+		o->pktio_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		if (o->pktio_fd < 0)
+			goto err;
+	} else if (g_pending_tun_fd >= 0) {
 		/* Embedder-provided tun fd (Android VpnService et al.): take
 		 * ownership, leave interface config to the embedder, just
 		 * ensure non-blocking I/O for the read loop.
@@ -187,6 +211,18 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 	ev.data.fd = o->timer_fd;
 	if (epoll_ctl(o->epoll_fd, EPOLL_CTL_ADD, o->timer_fd, &ev) < 0)
 		goto err;
+	if (o->pktio_fd >= 0) {
+		ev.data.fd = o->pktio_fd;
+		if (epoll_ctl(o->epoll_fd, EPOLL_CTL_ADD, o->pktio_fd, &ev) < 0)
+			goto err;
+		err = pktio_open(pktio_wake, o);
+		if (err < 0) {
+			close(o->pktio_fd); /* not open: not to be closed */
+			o->pktio_fd = -1;
+			errno = -err;
+			goto err;
+		}
+	}
 
 	*os = o;
 	g_engine = dco;
@@ -202,6 +238,10 @@ void udco_os_free(struct ldco_context *dco, struct udco_os *o)
 {
 	if (!o)
 		return;
+	if (o->pktio_fd >= 0) {
+		pktio_close(); /* before the eventfd it writes to goes */
+		close(o->pktio_fd);
+	}
 	if (o->epoll_fd >= 0)
 		close(o->epoll_fd);
 	if (o->timer_fd >= 0)
@@ -215,17 +255,23 @@ void udco_os_free(struct ldco_context *dco, struct udco_os *o)
 
 bool udco_os_tun_up(const struct udco_os *o)
 {
-	return o->tun_fd >= 0;
+	return o->tun_fd >= 0 || o->pktio_fd >= 0;
 }
 
 int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 {
+	if (o->pktio_fd >= 0) {
+		pktio_rx(pkt, len);
+		return 0;
+	}
 	return write(o->tun_fd, pkt, len) < 0 ? -errno : 0;
 }
 
 void udco_os_flush(struct udco_os *o)
 {
-	(void)o; /* tun writes go out one at a time */
+	/* tun writes go out one at a time */
+	if (o->pktio_fd >= 0)
+		pktio_rx_done();
 }
 
 /* The next packet from the OS into @buf: its length, or 0 if none waits */
@@ -263,6 +309,12 @@ int udco_process_events(struct ldco_context *dco)
 				if (read(o->timer_fd, &ticks,
 					 sizeof(ticks)) > 0)
 					udco_timer_tick(dco);
+			} else if (evs[e].data.fd == o->pktio_fd) {
+				uint64_t count;
+
+				if (read(o->pktio_fd, &count,
+					 sizeof(count)) > 0)
+					pktio_drain(dco);
 			}
 		}
 		/* level-triggered: a capped tun burst re-arms by itself */
