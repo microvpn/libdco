@@ -54,9 +54,6 @@ if is_windows
     lib_args = {'vs_module_defs' : 'src/win/libdco.def',
                 'link_with'      : [dwin, udco]}
 else
-    libnl      = dependency('libnl-3.0',      required : true)
-    libnl_genl = dependency('libnl-genl-3.0', required : true)
-
     # Crypto backend for the userspace data plane (udco.c): OpenSSL's
     # libcrypto by default, or wolfSSL's OpenSSL compat layer via
     # -Dcrypto=wolfssl (same convention as uvpn).
@@ -70,10 +67,19 @@ else
         crypto_deps = [dependency('libcrypto', required : true)]
     endif
 
-    sources = ['src/dco.c', 'src/udco.c', 'src/socket.c', 'src/udco_udp.c',
+    sources = ['src/udco.c', 'src/socket.c', 'src/udco_udp.c',
                'src/udco_udp_linux.c', 'src/udco_linux.c',
                'src/socket_linux.c']
-    deps     = [libnl, libnl_genl] + crypto_deps
+    deps    = crypto_deps
+    if get_option('userspace_only')
+        # udco alone: neither the kernel backend nor libnl
+        sources += ['src/dco_userspace_only.c']
+        c_args  += ['-DLIBDCO_USERSPACE_ONLY']
+    else
+        sources += ['src/dco.c']
+        deps    += [dependency('libnl-3.0',      required : true),
+                    dependency('libnl-genl-3.0', required : true)]
+    endif
     # export the API only, not socket.c's or udco's internals
     lib_args = {'link_args'    : ['-Wl,--version-script=' +
                                   meson.current_source_dir() / 'src/libdco.map'],
