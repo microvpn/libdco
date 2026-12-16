@@ -5,7 +5,8 @@
  *
  * A socket is an int everywhere, as in the API.  On failure the calls
  * return -1 with errno set, from WSAGetLastError() on Windows, so callers
- * read errno either way.
+ * read errno either way.  Linux has calls of its own that save a system
+ * call or a race; other POSIX systems (Darwin) get the plain ones.
  *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -251,20 +252,63 @@ static inline int64_t os_now_ms(void)
 #include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <sys/epoll.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __linux__
+#include <sys/epoll.h>
+#else
+/* What happened on a socket, in epoll's bits */
+#define EPOLLIN 0x001
+#define EPOLLOUT 0x004
+#define EPOLLERR 0x008
+#define EPOLLHUP 0x010
+#endif
 
 #define OS_READ_ONCE 0
 
 /* for bind(): a listener may bind while old connections linger */
 #define OS_SO_BIND SO_REUSEADDR
 
+#ifndef __linux__
+/* @fd close-on-exec, non-blocking if @nonblock, and without SIGPIPE: @fd,
+ * or -1 with errno set and @fd closed
+ */
+static inline int os_adopt(int fd, int nonblock)
+{
+	int fl;
+
+	if (fd < 0)
+		return -1;
+	if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
+		goto err;
+	if (nonblock && ((fl = fcntl(fd, F_GETFL)) < 0 ||
+			 fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0))
+		goto err;
+#ifdef SO_NOSIGPIPE
+	/* a send on a connection the peer closed fails with EPIPE instead */
+	int on = 1;
+
+	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+	return fd;
+err:
+	fl = errno;
+	close(fd);
+	errno = fl;
+	return -1;
+}
+#endif
+
 static inline int os_socket(int family, int type, int nonblock)
 {
+#ifdef __linux__
 	return socket(family,
 		      type | SOCK_CLOEXEC | (nonblock ? SOCK_NONBLOCK : 0), 0);
+#else
+	return os_adopt(socket(family, type, 0), nonblock);
+#endif
 }
 
 static inline int os_close(int fd)
@@ -306,8 +350,16 @@ static inline int os_connect(int fd, const struct sockaddr *sa, socklen_t len)
 
 static inline int os_accept(int fd, struct sockaddr *sa, socklen_t *len)
 {
+#ifdef __linux__
 	return accept4(fd, sa, len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
+	return os_adopt(accept(fd, sa, len), 1);
+#endif
 }
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 /* the socket has SO_NOSIGPIPE instead */
+#endif
 
 static inline ssize_t os_send(int fd, const void *buf, size_t len)
 {
@@ -319,6 +371,7 @@ static inline ssize_t os_recv(int fd, void *buf, size_t len)
 	return recv(fd, buf, len, MSG_DONTWAIT);
 }
 
+#ifdef __linux__
 /* Linux takes IPv4 addresses on dual-stack sockets as they are */
 static inline const struct sockaddr *os_dst(int family,
 					    const struct sockaddr *dst,
@@ -330,12 +383,41 @@ static inline const struct sockaddr *os_dst(int family,
 	(void)m6;
 	return dst;
 }
+#else
+/* Where to send to @dst from a socket of @family: the BSD stacks send to
+ * an IPv4 address from a dual-stack socket only as IPv4-mapped, built in
+ * @m6
+ */
+static inline const struct sockaddr *os_dst(int family,
+					    const struct sockaddr *dst,
+					    socklen_t *dstlen,
+					    struct sockaddr_in6 *m6)
+{
+	if (family == AF_INET6 && dst->sa_family == AF_INET &&
+	    *dstlen >= (socklen_t)sizeof(struct sockaddr_in)) {
+		const struct sockaddr_in *s4 = (const struct sockaddr_in *)dst;
 
+		memset(m6, 0, sizeof(*m6));
+		m6->sin6_family = AF_INET6;
+		m6->sin6_port = s4->sin_port;
+		m6->sin6_addr.s6_addr[10] = 0xff;
+		m6->sin6_addr.s6_addr[11] = 0xff;
+		memcpy(&m6->sin6_addr.s6_addr[12], &s4->sin_addr, 4);
+		*dstlen = sizeof(*m6);
+		return (const struct sockaddr *)m6;
+	}
+	return dst;
+}
+#endif
+
+/* @family is the socket's, see os_dst() */
 static inline ssize_t os_sendto(int fd, int family, const void *buf,
 				size_t len, const struct sockaddr *dst,
 				socklen_t dstlen)
 {
-	(void)family; /* Linux takes IPv4 addresses on dual-stack sockets */
+	struct sockaddr_in6 m6;
+
+	dst = os_dst(family, dst, &dstlen, &m6);
 	return sendto(fd, buf, len, 0, dst, dstlen);
 }
 
@@ -345,12 +427,20 @@ static inline ssize_t os_recvfrom(int fd, void *buf, size_t len,
 	return recvfrom(fd, buf, len, MSG_DONTWAIT, src, srclen);
 }
 
-/* Milliseconds since boot, suspend included */
+/* Milliseconds since boot, suspend included: Linux's CLOCK_MONOTONIC
+ * stops while the system sleeps, Darwin's does not
+ */
+#ifdef CLOCK_BOOTTIME
+#define OS_CLOCK_BOOT CLOCK_BOOTTIME
+#else
+#define OS_CLOCK_BOOT CLOCK_MONOTONIC
+#endif
+
 static inline int64_t os_now_ms(void)
 {
 	struct timespec ts;
 
-	clock_gettime(CLOCK_BOOTTIME, &ts);
+	clock_gettime(OS_CLOCK_BOOT, &ts);
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 

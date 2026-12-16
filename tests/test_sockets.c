@@ -575,7 +575,7 @@ static int raw_connect(ldco_socket_t *listener)
 	struct sockaddr_storage dst;
 	socklen_t dl = loopback(ldco_socket_family(listener),
 				bound_port(listener), &dst);
-	int fd = socket(dst.ss_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	int fd = socket(dst.ss_family, SOCK_STREAM, 0);
 
 	if (fd < 0)
 		return -1;
