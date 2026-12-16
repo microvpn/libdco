@@ -22,15 +22,19 @@ consumer.
   (peer removed, peer floated, key rotation needed) are delivered as callbacks.
 - **Userspace backend (udco)**: DATA_V2 AEAD framing, replay protection,
   keepalive and peer expiry, inner-IP routing and source checks, byte-for-byte
-  compatible with the kernel module. Runs over a tun device it creates, or over
-  a tun fd supplied by the embedder (e.g. Android's `VpnService`).
+  compatible with the kernel module. Runs over a tun device it creates, over
+  a tun fd supplied by the embedder (e.g. Android's `VpnService`), or over
+  callbacks where the system gives the embedder packets and no fd (a
+  NetworkExtension packet tunnel provider on Darwin).
 - **Windows backend**: drives ovpn-dco-win in multi-peer mode, with several
   UDP sockets per adapter. It opens a free ovpn-dco adapter, or the one named
   by friendly name or GUID. udco runs on Windows too, over the driver's
   packet mode.
+- **Darwin (macOS, iOS)**: udco alone, on a kqueue event loop, with the
+  packet interface as its tunnel.
 - Point-to-point and multi-peer modes, asymmetric peer-ids, UDP and TCP
   transports, IPv4 and IPv6.
-- Event-driven API that plugs into any `poll`/`epoll` loop, or a
+- Event-driven API that plugs into any `poll`/`epoll`/`kqueue` loop, or a
   `WaitForMultipleObjects` loop on Windows.
 
 ## Building
@@ -46,11 +50,16 @@ meson install -C build      # libdco.so, libdco.h, libdco.pc
 
 To use wolfSSL instead of OpenSSL: `meson setup build -Dcrypto=wolfssl`.
 
-Platforms without libnl or the kernel module (Android) can build udco alone:
-compile `src/udco.c`, `src/udco_udp.c`, `src/udco_udp_linux.c`,
+Platforms without libnl or the kernel module can build udco alone:
+`meson setup build -Duserspace_only=true`. Without meson (Android), compile
+`src/udco.c`, `src/udco_udp.c`, `src/udco_pktio.c`, `src/udco_udp_linux.c`,
 `src/udco_linux.c`, `src/socket.c`, `src/socket_linux.c` and
-`src/dco_userspace_only.c` with
-`-DLIBDCO_USERSPACE_ONLY`.
+`src/dco_userspace_only.c` with `-DLIBDCO_USERSPACE_ONLY`, and link with
+threads.
+
+On Darwin the meson build is always userspace-only, with the `_darwin.c`
+halves of socket.c, udco.c and udco_udp.c in place of the `_linux.c` ones.
+It needs only meson, ninja and OpenSSL 3.
 
 On Windows the same meson build drives
 [ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) instead, and builds
@@ -67,6 +76,15 @@ run meson from a Developer Command Prompt, or pass `--vsenv`.
 The kernel backend is the default. Setting `LIBDCO_BACKEND=userspace` in the
 environment makes `ldco_new()` start udco instead; `ldco_is_userspace()`
 reports which one is active.
+
+udco gets the tunnel's packets in one of three ways. On Linux it creates a
+tun device named after the interface by default, and
+`ldco_userspace_set_tun_fd()` and `ldco_userspace_attach_tun_fd()` give it
+a tun fd the embedder opened instead. On Linux and Darwin,
+`ldco_userspace_set_packet_io()` replaces the tun with callbacks: udco
+hands over each decrypted packet, and the embedder passes the packets to
+send to `ldco_userspace_tx()`, from any thread. Darwin has only the
+callbacks: a NetworkExtension provider gets packets, not a descriptor.
 
 On Windows the default is ovpn-dco-win, and `LIBDCO_BACKEND=userspace`
 picks udco, once per process. udco runs over a device handle passed to
@@ -170,8 +188,10 @@ libdco is tested end to end through uvpn's integration suite, which runs every
 test on both backends.
 
 `meson test -C build` runs libdco's own unit tests. They cover the owned
-transport sockets (`tests/test_sockets.c`) on the userspace backend without a
-tun device, so they need no privileges.
+transport sockets (`tests/test_sockets.c`) and the packet interface
+(`tests/test_packet_io.c`, which loops packets through a tunnel whose two
+ends are in one process) on the userspace backend without a tun device, so
+they need no privileges. CI runs them on macOS too.
 
 On Windows, `tests/test_udco_tun.c` runs udco's packet-mode I/O against a
 scripted device, and `tests/test_win.c` runs against the installed ovpn-dco-win
