@@ -603,6 +603,25 @@ static bool raw_write(int fd, const void *buf, size_t len)
 	return write(fd, buf, len) == (ssize_t)len;
 }
 
+/* Write to non-blocking socket @fd as much as it takes of a stream of
+ * @total bytes made of copies of @frame, from offset @off on: how much
+ */
+static size_t raw_write_frames(int fd, const uint8_t *frame, size_t flen,
+			       size_t off, size_t total)
+{
+	size_t done = 0;
+
+	while (off + done < total) {
+		size_t in = (off + done) % flen;
+		ssize_t n = write(fd, frame + in, flen - in);
+
+		if (n <= 0)
+			break;
+		done += (size_t)n;
+	}
+	return done;
+}
+
 /* Read one length-prefixed packet off plain socket @fd, waiting up to 2 s
  * while pumping the library: its length, or -1
  */
@@ -796,16 +815,32 @@ static void test_tcp_budget(void)
 	CHECK(st.naccepted == 1);
 	if (st.naccepted != 1)
 		goto out;
-	/* 1 MiB: the sender's buffer keeps the reader's topped up */
-	for (; frames * (int)sizeof(frame) < 2 * QUEUED; frames++)
-		CHECK(raw_write(fd, frame, sizeof(frame)));
+	/* 1 MiB, or what the two socket buffers hold of it: where they are
+	 * large the sender's keeps the reader's topped up
+	 */
+	frames = 2 * QUEUED / (int)sizeof(frame);
+
+	size_t total = (size_t)frames * sizeof(frame), sent = 0;
+
+	CHECK(fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
+	sent += raw_write_frames(fd, frame, sizeof(frame), sent, total);
+	CHECK(sent >= sizeof(frame));
 
 	struct pollfd pfd = { .fd = ldco_get_fd(dco), .events = POLLIN };
 
 	CHECK(poll(&pfd, 1, 2000) == 1);
 	ldco_process_events(dco);
 	CHECK(st.nrx > 0 && st.nrx * (int)sizeof(frame) < QUEUED);
-	pump(&st, frames, 5000);
+
+	/* the rest goes in as the library makes room */
+	for (long end = now_ms() + 10000;
+	     st.nrx < frames && now_ms() < end;) {
+		sent += raw_write_frames(fd, frame, sizeof(frame), sent,
+					 total);
+		if (poll(&pfd, 1, 10) > 0)
+			ldco_process_events(dco);
+	}
+	CHECK(sent == total);
 	CHECK(st.nrx == frames);
 	CHECK(st.nclosed == 0);
 out:
@@ -887,6 +922,8 @@ static void test_tcp_no_fds(void)
 	struct pollfd pfd = { .fd = ldco_get_fd(dco), .events = POLLIN };
 
 	CHECK(poll(&pfd, 1, 2000) == 1);
+	ldco_process_events(dco);
+	/* a kqueue may look readable until a pass finds nothing pending */
 	ldco_process_events(dco);
 	CHECK(poll(&pfd, 1, 0) == 0); /* no longer readable */
 	CHECK(st.naccepted == 0);
@@ -1075,6 +1112,7 @@ int main(void)
 		{ "tcp_peer", test_tcp_peer },
 	};
 
+	setvbuf(stdout, NULL, _IOLBF, 0);
 	for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
 		int before = failures;
 

@@ -231,7 +231,11 @@ static void test_refusals(void)
 	CHECK(ldco_userspace_tx(NULL, 20) == -EINVAL);
 	CHECK(ldco_userspace_tx(pkt, 0) == -EINVAL);
 	CHECK(ldco_userspace_tx(big, sizeof(big)) == -EMSGSIZE);
+#ifdef __APPLE__
+	CHECK(ldco_userspace_attach_tun_fd(0) == -EOPNOTSUPP); /* never a tun */
+#else
 	CHECK(ldco_userspace_attach_tun_fd(0) == -EBUSY);
+#endif
 	ldco_free(dco);
 
 	CHECK(ldco_userspace_tx(pkt, sizeof(pkt)) == -ENODEV); /* gone again */

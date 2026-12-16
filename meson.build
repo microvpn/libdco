@@ -9,6 +9,7 @@ project('libdco', 'c',
 
 cc = meson.get_compiler('c')
 is_windows = host_machine.system() == 'windows'
+is_darwin  = host_machine.system() == 'darwin'
 
 inc = include_directories('include', 'src')
 
@@ -67,13 +68,18 @@ else
         crypto_deps = [dependency('libcrypto', required : true)]
     endif
 
+    # each platform's halves of socket.c, udco.c and udco_udp.c
+    os = is_darwin ? 'darwin' : 'linux'
+    if os == 'linux' and host_machine.system() != 'linux'
+        error('libdco builds for Linux, Darwin and Windows only')
+    endif
     sources = ['src/udco.c', 'src/socket.c', 'src/udco_udp.c',
-               'src/udco_pktio.c',
-               'src/udco_udp_linux.c', 'src/udco_linux.c',
-               'src/socket_linux.c']
+               'src/udco_pktio.c', 'src/udco_udp_@0@.c'.format(os),
+               'src/udco_@0@.c'.format(os), 'src/socket_@0@.c'.format(os)]
     # the packet interface takes packets from another thread
     deps    = crypto_deps + [dependency('threads')]
-    if get_option('userspace_only')
+    # only Linux has the ovpn kernel module
+    if get_option('userspace_only') or is_darwin
         # udco alone: neither the kernel backend nor libnl
         sources += ['src/dco_userspace_only.c']
         c_args  += ['-DLIBDCO_USERSPACE_ONLY']
@@ -83,9 +89,15 @@ else
                     dependency('libnl-genl-3.0', required : true)]
     endif
     # export the API only, not socket.c's or udco's internals
-    lib_args = {'link_args'    : ['-Wl,--version-script=' +
-                                  meson.current_source_dir() / 'src/libdco.map'],
-                'link_depends' : 'src/libdco.map'}
+    if is_darwin
+        lib_args = {'link_args'    : ['-Wl,-exported_symbols_list,' +
+                                      meson.current_source_dir() / 'src/libdco.exp'],
+                    'link_depends' : 'src/libdco.exp'}
+    else
+        lib_args = {'link_args'    : ['-Wl,--version-script=' +
+                                      meson.current_source_dir() / 'src/libdco.map'],
+                    'link_depends' : 'src/libdco.map'}
+    endif
 endif
 
 libdco = library('dco',
@@ -156,7 +168,7 @@ else
     test('routes', test_routes, timeout : 60)
     test_udco_udp = executable('test-udco-udp',
       sources             : ['tests/test_udco_udp.c', 'src/udco_udp.c',
-                             'src/udco_udp_linux.c'],
+                             'src/udco_udp_@0@.c'.format(os)],
       include_directories : inc,
       build_by_default    : false)
     test('udco-udp', test_udco_udp)

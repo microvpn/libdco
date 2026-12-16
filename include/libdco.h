@@ -289,10 +289,11 @@ struct ldco_packet_io {
  * Userspace backend only, not on Windows.  Call before ldco_new(): every
  * userspace engine created from then on exchanges the tunnel's packets
  * through @io instead of a tun device, takes no tun fd
- * (ldco_userspace_attach_tun_fd() is -EBUSY) and leaves addresses, routes
- * and MTU to the embedder.  Each engine keeps a copy of @io and @user_data,
- * so a later call changes nothing for an engine already up.  NULL goes back
- * to a tun device for the engines created next.
+ * (ldco_userspace_attach_tun_fd() is -EBUSY, or -EOPNOTSUPP on Darwin,
+ * which never takes one) and leaves addresses, routes and MTU to the
+ * embedder.  Each engine keeps a copy of @io and @user_data, so a later
+ * call changes nothing for an engine already up.  NULL goes back to a tun
+ * device for the engines created next.
  *
  * Process-global, as the tun fd is: one engine per process.  ldco_new()
  * fails with EBUSY while another engine is up on the packet interface.
