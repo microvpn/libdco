@@ -943,6 +943,31 @@ int ldco_process_events(ldco_context_t *dco)
 /* Peer management                                                      */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Send @cmd with one @nest of u32 attributes: @id_type = @peer_id, and
+ * @extra_type = @extra unless @extra_type is 0.  @prefix names the caller
+ * in error messages.
+ */
+static int send_peer_cmd(struct ldco_context *dco, const char *prefix,
+			 uint8_t cmd, int nest, int id_type, uint32_t peer_id,
+			 int extra_type, uint32_t extra)
+{
+	struct nl_msg *msg = ldco_nlmsg_create(dco, cmd);
+
+	if (!msg)
+		return -ENOMEM;
+
+	struct nlattr *n = nla_nest_start(msg, nest);
+
+	if (!n || nla_put_u32(msg, id_type, peer_id) < 0 ||
+	    (extra_type && nla_put_u32(msg, extra_type, extra) < 0)) {
+		nlmsg_free(msg);
+		return -EMSGSIZE;
+	}
+	nla_nest_end(msg, n);
+	return ldco_nl_msg_send(dco, msg, prefix);
+}
+
 int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 			  uint32_t tx_id, uint32_t rx_id, struct ldco_socket *s,
 			  const struct sockaddr *local,
@@ -1078,29 +1103,24 @@ int ldco_del_peer(ldco_context_t *dco, uint32_t peer_id)
 	ldco_sock_peer_gone(dco, peer_id);
 	if (dco->udco)
 		return udco_del_peer(dco, peer_id);
-
-	struct nl_msg *msg = ldco_nlmsg_create(dco, OVPN_CMD_PEER_DEL);
-
-	if (!msg)
-		return -ENOMEM;
-
-	struct nlattr *peer_nest = nla_nest_start(msg, OVPN_A_PEER);
-
-	if (!peer_nest)
-		goto err;
-	if (nla_put_u32(msg, OVPN_A_PEER_ID, peer_id) < 0)
-		goto err;
-	nla_nest_end(msg, peer_nest);
-
-	return ldco_nl_msg_send(dco, msg, __func__);
-
-err:
-	nlmsg_free(msg);
-	return -EMSGSIZE;
+	return send_peer_cmd(dco, __func__, OVPN_CMD_PEER_DEL, OVPN_A_PEER,
+			     OVPN_A_PEER_ID, peer_id, 0, 0);
 }
 
-static int get_peer_stats_impl(ldco_context_t *dco, uint32_t peer_id, bool dump)
+int ldco_get_peer_stats(ldco_context_t *dco, uint32_t peer_id)
 {
+	if (dco->udco)
+		return udco_get_peer_stats(dco, peer_id);
+	if (dco->locked)
+		return 0;
+	return send_peer_cmd(dco, __func__, OVPN_CMD_PEER_GET, OVPN_A_PEER,
+			     OVPN_A_PEER_ID, peer_id, 0, 0);
+}
+
+int ldco_get_all_peer_stats(ldco_context_t *dco)
+{
+	if (dco->udco)
+		return udco_get_all_peer_stats(dco);
 	if (dco->locked)
 		return 0;
 
@@ -1108,42 +1128,12 @@ static int get_peer_stats_impl(ldco_context_t *dco, uint32_t peer_id, bool dump)
 
 	if (!msg)
 		return -ENOMEM;
-
-	if (dump) {
-		/* The PEER_GET dump policy only permits OVPN_A_IFINDEX (already
-		 * added by ldco_nlmsg_create); an OVPN_A_PEER nest here would be
-		 * rejected with EINVAL by strict dump validation.
-		 */
-		nlmsg_hdr(msg)->nlmsg_flags |= NLM_F_DUMP;
-	} else {
-		struct nlattr *peer_nest = nla_nest_start(msg, OVPN_A_PEER);
-
-		if (!peer_nest)
-			goto err;
-		if (nla_put_u32(msg, OVPN_A_PEER_ID, peer_id) < 0)
-			goto err;
-		nla_nest_end(msg, peer_nest);
-	}
-
+	/* The PEER_GET dump policy only permits OVPN_A_IFINDEX (already
+	 * added by ldco_nlmsg_create); an OVPN_A_PEER nest here would be
+	 * rejected with EINVAL by strict dump validation.
+	 */
+	nlmsg_hdr(msg)->nlmsg_flags |= NLM_F_DUMP;
 	return ldco_nl_msg_send(dco, msg, __func__);
-
-err:
-	nlmsg_free(msg);
-	return -EMSGSIZE;
-}
-
-int ldco_get_peer_stats(ldco_context_t *dco, uint32_t peer_id)
-{
-	if (dco->udco)
-		return udco_get_peer_stats(dco, peer_id);
-	return get_peer_stats_impl(dco, peer_id, false);
-}
-
-int ldco_get_all_peer_stats(ldco_context_t *dco)
-{
-	if (dco->udco)
-		return udco_get_all_peer_stats(dco);
-	return get_peer_stats_impl(dco, 0, true);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1232,51 +1222,17 @@ int ldco_swap_keys(ldco_context_t *dco, uint32_t peer_id)
 {
 	if (dco->udco)
 		return udco_swap_keys(dco, peer_id);
-
-	struct nl_msg *msg = ldco_nlmsg_create(dco, OVPN_CMD_KEY_SWAP);
-
-	if (!msg)
-		return -ENOMEM;
-
-	struct nlattr *kconf = nla_nest_start(msg, OVPN_A_KEYCONF);
-
-	if (!kconf)
-		goto err;
-	if (nla_put_u32(msg, OVPN_A_KEYCONF_PEER_ID, peer_id) < 0)
-		goto err;
-	nla_nest_end(msg, kconf);
-
-	return ldco_nl_msg_send(dco, msg, __func__);
-
-err:
-	nlmsg_free(msg);
-	return -EMSGSIZE;
+	return send_peer_cmd(dco, __func__, OVPN_CMD_KEY_SWAP, OVPN_A_KEYCONF,
+			     OVPN_A_KEYCONF_PEER_ID, peer_id, 0, 0);
 }
 
 int ldco_del_key(ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot)
 {
 	if (dco->udco)
 		return udco_del_key(dco, peer_id, slot);
-
-	struct nl_msg *msg = ldco_nlmsg_create(dco, OVPN_CMD_KEY_DEL);
-
-	if (!msg)
-		return -ENOMEM;
-
-	struct nlattr *kconf = nla_nest_start(msg, OVPN_A_KEYCONF);
-
-	if (!kconf)
-		goto err;
-	if (nla_put_u32(msg, OVPN_A_KEYCONF_PEER_ID, peer_id) < 0 ||
-	    nla_put_u32(msg, OVPN_A_KEYCONF_SLOT, slot) < 0)
-		goto err;
-	nla_nest_end(msg, kconf);
-
-	return ldco_nl_msg_send(dco, msg, __func__);
-
-err:
-	nlmsg_free(msg);
-	return -EMSGSIZE;
+	return send_peer_cmd(dco, __func__, OVPN_CMD_KEY_DEL, OVPN_A_KEYCONF,
+			     OVPN_A_KEYCONF_PEER_ID, peer_id,
+			     OVPN_A_KEYCONF_SLOT, slot);
 }
 
 int ldco_route_add(ldco_context_t *dco, uint32_t peer_id,
