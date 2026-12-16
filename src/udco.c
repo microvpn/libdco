@@ -390,6 +390,17 @@ static void key_clear(struct udco_key *k)
 	memset(k, 0, sizeof(*k));
 }
 
+/* Free @p's slot: its keys, and the routes that point to it */
+static void peer_release(struct udco *u, struct udco_peer *p)
+{
+	const uint32_t peer_id = p->peer_id;
+
+	key_clear(&p->keys[0]);
+	key_clear(&p->keys[1]);
+	memset(p, 0, sizeof(*p));
+	purge_routes(u, peer_id);
+}
+
 static const EVP_CIPHER *cipher_for(ldco_cipher_t cipher, size_t klen)
 {
 	if (cipher != LDCO_CIPHER_AES_GCM)
@@ -921,10 +932,7 @@ static void udco_timer_tick(struct ldco_context *dco)
 			/* clear the slot BEFORE the callback, like the
 			 * kernel, whose notification also follows removal
 			 */
-			key_clear(&p->keys[0]);
-			key_clear(&p->keys[1]);
-			memset(p, 0, sizeof(*p));
-			purge_routes(u, peer_id);
+			peer_release(u, p);
 			ldco_sock_peer_gone(dco, peer_id);
 			if (dco->cbs.peer_del)
 				dco->cbs.peer_del(peer_id,
@@ -1094,10 +1102,7 @@ int udco_del_peer(struct ldco_context *dco, uint32_t peer_id)
 
 	if (!p)
 		return -ENOENT;
-	key_clear(&p->keys[0]);
-	key_clear(&p->keys[1]);
-	memset(p, 0, sizeof(*p));
-	purge_routes(dco->udco, peer_id);
+	peer_release(dco->udco, p);
 	return 0;
 }
 
