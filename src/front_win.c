@@ -59,6 +59,7 @@ DECL(int, ldco_new_peer, (ldco_context_t *dco, uint32_t peer_id, uint32_t tx_id,
 DECL(int, ldco_peer_set_snat, (ldco_context_t *dco, uint32_t peer_id, int family, const void *local, const void *peer))
 DECL(int, ldco_process_events, (ldco_context_t *dco))
 DECL(int, ldco_route_add, (ldco_context_t *dco, uint32_t peer_id, const struct in_addr *dst4, const struct in6_addr *dst6, int prefixlen))
+DECL(int, ldco_route_del, (ldco_context_t *dco, uint32_t peer_id, const struct in_addr *dst4, const struct in6_addr *dst6, int prefixlen))
 DECL(int, ldco_set_peer, (ldco_context_t *dco, uint32_t peer_id, int keepalive_interval, int keepalive_timeout, int mss))
 DECL(int, ldco_socket_close, (ldco_context_t *dco, ldco_socket_t *sock))
 DECL(int, ldco_socket_family, (const ldco_socket_t *sock))
@@ -189,6 +190,13 @@ int ldco_route_add(ldco_context_t *dco, uint32_t peer_id,
 		   int prefixlen)
 {
 	return FWD(ldco_route_add, dco, peer_id, dst4, dst6, prefixlen);
+}
+
+int ldco_route_del(ldco_context_t *dco, uint32_t peer_id,
+		   const struct in_addr *dst4, const struct in6_addr *dst6,
+		   int prefixlen)
+{
+	return FWD(ldco_route_del, dco, peer_id, dst4, dst6, prefixlen);
 }
 
 int ldco_set_peer(ldco_context_t *dco, uint32_t peer_id, int keepalive_interval,
