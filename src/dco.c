@@ -977,7 +977,8 @@ static int backend_process(struct ldco_context *dco)
 	int ret = ldco_nl_recvmsgs(dco, "ldco_process_events");
 
 	ldco_drain_pending(dco);
-	return ret;
+	/* nl_errno() is for error codes only: it has no case for 0 */
+	return ret < 0 ? nl_errno(ret) : ret;
 }
 
 int ldco_process_events(ldco_context_t *dco)
