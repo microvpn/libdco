@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MPL-2.0
+#
+# Build both Linux backends, run the tests and run cppcheck over what the
+# build compiles.  What cppcheck reports depends on its version, so the
+# distribution is a fixed one: Ubuntu 26.04 has cppcheck 2.19, and kernel
+# headers recent enough for linux/ovpn.h.
+name: Linux
+
+# a pull request's commits build once, as the pull request
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            gcc libc6-dev meson ninja-build pkg-config \
+            libnl-3-dev libnl-genl-3-dev libssl-dev cppcheck
+      - name: Configure
+        run: |
+          meson setup build --werror
+          meson setup build-userspace --werror -Duserspace_only=true
+      - name: Build
+        run: |
+          meson compile -C build
+          meson compile -C build-userspace
+      - name: Test
+        run: |
+          meson test -C build --print-errorlogs
+          meson test -C build-userspace --print-errorlogs
+      - name: cppcheck
+        run: |
+          cppcheck --version
+          meson compile -C build cppcheck
+          meson compile -C build-userspace cppcheck
