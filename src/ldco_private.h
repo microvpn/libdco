@@ -194,10 +194,10 @@ int ldco_events_init(struct ldco_context *dco, int backend_fd);
 void ldco_events_free(struct ldco_context *dco);
 /* A peer is gone, by ldco_del_peer() or the backend: its socket is free */
 void ldco_sock_peer_gone(struct ldco_context *dco, uint32_t peer_id);
-/* Frame @pkt and queue it on TCP connection @s: 0, or a negative errno */
-int ldco_tcp_queue(struct ldco_socket *s, const uint8_t *pkt, size_t len);
-/* The same for a data packet, which an event pass sends at its end */
-int ldco_tcp_queue_data(struct ldco_socket *s, const uint8_t *pkt, size_t len);
+/* Queue a framed packet on TCP connection @s; @data may be dropped when
+ * congested.  Sent now, or at the end of the pass for deferred data */
+int ldco_tcp_queue_pkt(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+		       bool data);
 /* Register @peer_id with the backend on socket @s (dco.c, the shims) */
 int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 			  uint32_t tx_id, uint32_t rx_id, struct ldco_socket *s,

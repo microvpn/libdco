@@ -239,7 +239,8 @@ static int tcp_flush(struct ldco_socket *s)
 	return 0;
 }
 
-static int tcp_enqueue(struct ldco_socket *s, const uint8_t *pkt, size_t len)
+static int tcp_enqueue(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+		       bool data)
 {
 	if (s->dead)
 		return -ENOTCONN;
@@ -250,7 +251,7 @@ static int tcp_enqueue(struct ldco_socket *s, const uint8_t *pkt, size_t len)
 	size_t need = unsent + 2 + len;
 
 	/* congested: lose data packets, not the connection */
-	if (need > TCP_TXBUF_DATA_MAX && is_data(pkt))
+	if (need > TCP_TXBUF_DATA_MAX && data)
 		return -ENOBUFS;
 	if (need > TCP_TXBUF_MAX) {
 		tcp_kill(s, -ENOBUFS);
@@ -284,9 +285,10 @@ static int tcp_enqueue(struct ldco_socket *s, const uint8_t *pkt, size_t len)
 	return 0;
 }
 
-int ldco_tcp_queue(struct ldco_socket *s, const uint8_t *pkt, size_t len)
+static int tcp_queue(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+		     bool data)
 {
-	int ret = tcp_enqueue(s, pkt, len);
+	int ret = tcp_enqueue(s, pkt, len, data);
 
 	if (ret < 0)
 		return ret;
@@ -297,12 +299,13 @@ int ldco_tcp_queue(struct ldco_socket *s, const uint8_t *pkt, size_t len)
 	return tcp_flush(s);
 }
 
-int ldco_tcp_queue_data(struct ldco_socket *s, const uint8_t *pkt, size_t len)
+int ldco_tcp_queue_pkt(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+		       bool data)
 {
-	if (!s->dco->in_events || s->connecting)
-		return ldco_tcp_queue(s, pkt, len);
+	if (!data || !s->dco->in_events || s->connecting)
+		return tcp_queue(s, pkt, len, data);
 
-	int ret = tcp_enqueue(s, pkt, len);
+	int ret = tcp_enqueue(s, pkt, len, true);
 
 	if (ret < 0)
 		return ret;
@@ -818,7 +821,7 @@ int ldco_socket_send(ldco_context_t *dco, ldco_socket_t *s, const uint8_t *pkt,
 		return ret;
 	switch (s->kind) {
 	case LDCO_SOCK_TCP:
-		return ldco_tcp_queue(s, pkt, len);
+		return tcp_queue(s, pkt, len, len && is_data(pkt));
 	case LDCO_SOCK_UDP:
 		if (os_sendto(s->fd, s->family, pkt, len, dst, dstlen) < 0)
 			return -errno;

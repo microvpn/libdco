@@ -20,8 +20,7 @@
  * Unlike the kernel, udco cannot intercept data packets below the socket:
  * the library reads its owned sockets (socket.c) and feeds every P_DATA_*
  * packet in via udco_rx(); over TCP its data packets join the
- * connection's send queue (ldco_tcp_queue_data()), sent at the end of the
- * event pass.  The tun-side TX path and
+ * connection's send queue, sent at the end of the event pass.  The tun-side TX path and
  * the timers run from ldco_process_events(), so all callbacks fire from
  * within ldco_process_events(), as the API promises.  The tun, the timer
  * and the socket drain are the platform's (udco_os.h): udco_linux.c and
@@ -540,7 +539,7 @@ static int udco_peer_tx(struct udco_peer *p, const uint8_t *payload,
 		/* Framed onto the connection's send queue, which control
 		 * packets share, so frames never interleave
 		 */
-		if (ldco_tcp_queue_data(p->sock, out, outlen) < 0)
+		if (ldco_tcp_queue_pkt(p->sock, out, outlen, true) < 0)
 			return -ENOBUFS;
 	} else {
 		struct ldco_context *dco = p->sock->dco;
