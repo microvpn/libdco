@@ -19,8 +19,8 @@
  *
  * Unlike the kernel, udco cannot intercept data packets below the socket:
  * the library reads its owned sockets (socket.c) and feeds every P_DATA_*
- * packet in via udco_rx(); over TCP its data packets join the
- * connection's send queue, sent at the end of the event pass.  The tun-side TX path and
+ * packet in; over TCP its data packets join the connection's send queue,
+ * sent at the end of the event pass.  The tun-side TX path and
  * the timers run from ldco_process_events(), so all callbacks fire from
  * within ldco_process_events(), as the API promises.  The tun, the timer
  * and the socket drain are the platform's (udco_os.h): udco_linux.c and
@@ -48,6 +48,9 @@
 #include "udco_udp.h"
 
 #define UDCO_MAX_PEERS 32
+
+_Static_assert(LDCO_WIRE_PKT_MAX == UDCO_HDR_SIZE + UDCO_MAX_PKT,
+	       "a wire buffer holds a data packet");
 
 /* DATA_V2 framing (mirrors drivers/net/ovpn/proto.h) */
 #define UDCO_OP_DATA_V2 9
@@ -494,11 +497,43 @@ static int replay_check(struct udco_key *k, uint32_t id)
 /* TX path: encrypt one payload and send it to a peer                   */
 /* ------------------------------------------------------------------ */
 
+int udco_wire_xmit(struct ldco_context *dco, struct ldco_socket *s,
+		   uint32_t peer_id, const uint8_t *pkt, size_t len,
+		   const struct sockaddr *dst, socklen_t dstlen)
+{
+	if (s->kind == LDCO_SOCK_TCP) {
+		int ret = ldco_tcp_queue_pkt(s, pkt, len,
+					     peer_id != LDCO_WIRE_NO_PEER);
+
+		if (ret < 0)
+			return ret;
+	} else {
+		/* sent with others at the end of the pass, see udco_udp.c */
+		udp_batch_add(dco->udco->txb, s->fd, s->family, dst, dstlen,
+			      pkt, len);
+		if (!dco->in_events)
+			udp_batch_flush(dco->udco->txb);
+	}
+
+	struct udco_peer *p = peer_id == LDCO_WIRE_NO_PEER ?
+				      NULL :
+				      peer_by_id(dco->udco, peer_id);
+
+	if (p) {
+		p->stats.link_tx_packets++;
+		p->stats.link_tx_bytes += (uint64_t)len;
+	}
+	return 0;
+}
+
 static int udco_peer_tx(struct udco_peer *p, const uint8_t *payload,
 			size_t plen)
 {
 	struct udco_key *k = &p->keys[LDCO_KEY_SLOT_PRIMARY];
-	uint8_t out[UDCO_HDR_SIZE + UDCO_MAX_PKT];
+	struct ldco_socket *s = p->sock;
+	/* room either side for a filter */
+	uint8_t buf[LDCO_WIRE_BUF];
+	uint8_t *out = buf + LDCO_WIRE_MAX_OVERHEAD;
 	uint8_t iv[UDCO_NONCE_SIZE];
 	int outl = 0, finl = 0;
 
@@ -534,27 +569,42 @@ static int udco_peer_tx(struct udco_peer *p, const uint8_t *payload,
 		return -EIO;
 
 	size_t outlen = UDCO_HDR_SIZE + plen;
+	const struct sockaddr *dst = (const struct sockaddr *)&p->remote;
+	socklen_t dstlen = p->remote_len;
+	struct ldco_wire_pkt wp;
 
-	if (p->is_tcp) {
-		/* Framed onto the connection's send queue, which control
-		 * packets share, so frames never interleave
-		 */
-		if (ldco_tcp_queue_pkt(p->sock, out, outlen, true) < 0)
+	s->carried = true;
+	if (s->wire.tx) {
+		memset(&wp, 0, sizeof(wp));
+		wp.data = out;
+		wp.len = outlen;
+		wp.headroom = LDCO_WIRE_MAX_OVERHEAD;
+		wp.tailroom = sizeof(buf) - LDCO_WIRE_MAX_OVERHEAD - outlen;
+		memcpy(&wp.addr, &p->remote, p->remote_len);
+		wp.addrlen = p->remote_len;
+		wp.sock = s;
+		wp.is_data = 1;
+		wp.peer_id = p->peer_id;
+		switch (wire_tx(s, &wp, buf, sizeof(buf), outlen)) {
+		case LDCO_WIRE_PASS:
+			out = wp.data;
+			outlen = wp.len;
+			dst = (const struct sockaddr *)&wp.addr;
+			dstlen = wp.addrlen;
+			break;
+		case LDCO_WIRE_STOLEN:
+			/* counted when the filter sends it */
+			p->last_tx = now_sec();
+			return 0;
+		default:
 			return -ENOBUFS;
-	} else {
-		struct ldco_context *dco = p->sock->dco;
-
-		/* sent with others at the end of the pass, see udco_udp.c */
-		udp_batch_add(dco->udco->txb, p->sockfd, p->sock->family,
-			      (const struct sockaddr *)&p->remote,
-			      p->remote_len, out, outlen);
-		if (!dco->in_events)
-			udp_batch_flush(dco->udco->txb);
+		}
 	}
 
+	/* over TCP, onto the send queue control packets share */
+	if (udco_wire_xmit(s->dco, s, p->peer_id, out, outlen, dst, dstlen) < 0)
+		return -ENOBUFS;
 	p->last_tx = now_sec();
-	p->stats.link_tx_packets++;
-	p->stats.link_tx_bytes += (uint64_t)outlen;
 	return 0;
 }
 
@@ -828,26 +878,17 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 	return 0;
 }
 
-/* One datagram drained off a socket: decrypt data, hand control back */
+/* One datagram drained off a socket: through the filter, then sorted */
 static void rx_one(struct ldco_socket *s, uint8_t *pkt, size_t len,
 		   const struct sockaddr *src, socklen_t srclen)
 {
-	struct ldco_context *dco = s->dco;
-
 	if (len < 1)
 		return;
-
-	/* data packet (first byte >> 3 is P_DATA_V2/V1) */
-	uint8_t opcode = pkt[0] >> 3;
-
-	if (opcode == UDCO_OP_DATA_V2 || opcode == 6) {
-		if (dco->udco)
-			udco_rx(dco, s->fd, pkt, len, src, srclen);
-		/* kernel backend: data never surfaces here */
-	} else if (!s->closing && dco->cbs.control_rx) {
-		/* closing: by an earlier callback in this batch */
-		dco->cbs.control_rx(s, pkt, len, src, srclen, dco->user_data);
-	}
+	s->carried = true;
+	if (s->wire.rx)
+		wire_rx(s, pkt, len, src, srclen);
+	else
+		ldco_sock_dispatch(s, pkt, len, src, srclen);
 }
 
 int udco_rx_split(struct ldco_socket *s, uint8_t *buf, size_t n, size_t seg,
@@ -948,8 +989,13 @@ void udco_timers(struct ldco_context *dco, bool fired)
 							   u->next_tick + 1000;
 		udco_timer_tick(dco);
 	}
-	u->armed = u->next_tick;
-	udco_os_arm(u->os, u->armed - now < 1 ? 1 : u->armed - now);
+
+	int64_t due = wire_ticks(dco, now);
+
+	if (u->next_tick < due)
+		due = u->next_tick;
+	u->armed = due;
+	udco_os_arm(u->os, due - now < 1 ? 1 : due - now);
 }
 
 /* ------------------------------------------------------------------ */

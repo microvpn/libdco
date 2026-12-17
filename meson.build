@@ -42,7 +42,7 @@ if is_windows
       c_args              : c_args + dwin_args,
       dependencies        : deps)
     udco = static_library('dco-udco',
-      sources             : ['src/udco.c', 'src/socket.c',
+      sources             : ['src/udco.c', 'src/socket.c', 'src/wire.c',
                              'src/dco_userspace_only.c', 'src/udco_udp.c',
                              'src/udco_udp_win.c',
                              'src/udco_win.c', 'src/socket_win.c',
@@ -73,7 +73,7 @@ else
     if os == 'linux' and host_machine.system() != 'linux'
         error('libdco builds for Linux, Darwin and Windows only')
     endif
-    sources = ['src/udco.c', 'src/socket.c', 'src/udco_udp.c',
+    sources = ['src/udco.c', 'src/socket.c', 'src/wire.c', 'src/udco_udp.c',
                'src/udco_pktio.c', 'src/udco_udp_@0@.c'.format(os),
                'src/udco_@0@.c'.format(os), 'src/socket_@0@.c'.format(os)]
     # the packet interface takes packets from another thread

@@ -1429,3 +1429,64 @@ const char *ldco_get_version(void)
 		 (long)v.Patch);
 	return buf;
 }
+
+/* Wire filters are udco's: the driver sends and receives in kernel mode */
+int ldco_socket_set_wire(ldco_context_t *dco, ldco_socket_t *sock,
+			 const struct ldco_wire_ops *ops, void *user)
+{
+	(void)dco;
+	(void)sock;
+	(void)ops;
+	(void)user;
+	return -EOPNOTSUPP;
+}
+
+size_t ldco_socket_wire_overhead(const ldco_socket_t *sock)
+{
+	(void)sock;
+	return 0;
+}
+
+int ldco_wire_send(ldco_context_t *dco, ldco_socket_t *sock, uint32_t peer_id,
+		   const uint8_t *pkt, size_t len, const struct sockaddr *dst,
+		   socklen_t dstlen)
+{
+	(void)dco;
+	(void)sock;
+	(void)peer_id;
+	(void)pkt;
+	(void)len;
+	(void)dst;
+	(void)dstlen;
+	return -EOPNOTSUPP;
+}
+
+int ldco_wire_deliver(ldco_context_t *dco, ldco_socket_t *sock,
+		      const uint8_t *pkt, size_t len,
+		      const struct sockaddr *src, socklen_t srclen)
+{
+	(void)dco;
+	(void)sock;
+	(void)pkt;
+	(void)len;
+	(void)src;
+	(void)srclen;
+	return -EOPNOTSUPP;
+}
+
+static ldco_context_t *socket_context(const ldco_socket_t *s)
+{
+	return s ? s->dco : NULL;
+}
+
+const struct ldco_wire_host *ldco_wire_host(void)
+{
+	static const struct ldco_wire_host host = {
+		.size = sizeof(host),
+		.send = ldco_wire_send,
+		.deliver = ldco_wire_deliver,
+		.socket_context = socket_context,
+	};
+
+	return &host;
+}

@@ -115,6 +115,32 @@ struct ldco_socket {
 	/* TX: framed bytes [txoff, txlen) await the socket */
 	uint8_t *txbuf;
 	size_t txcap, txoff, txlen;
+
+	/* wire filter (wire.c) */
+	unsigned int gen; /* bumped at each open: a queued packet's check */
+	bool carried; /* sent or handled a packet: too late for a filter */
+	bool has_wire;
+	struct ldco_wire_ops wire; /* zeroed past what the filter knows */
+	void *wire_attach_user; /* given to attach(), also when accepted */
+	void *wire_user; /* attach()'s state */
+	int64_t wire_due; /* next tick, os_now_ms(); INT64_MAX: none */
+};
+
+/* A data packet: UDCO_HDR_SIZE + UDCO_MAX_PKT */
+#define LDCO_WIRE_PKT_MAX (24 + 4096)
+/* A buffer a filter's tx gets: room for max_overhead either side */
+#define LDCO_WIRE_BUF (LDCO_WIRE_MAX_OVERHEAD + LDCO_WIRE_PKT_MAX + \
+		       LDCO_WIRE_MAX_OVERHEAD)
+
+/* A packet ldco_wire_deliver() queued */
+struct ldco_wire_queued {
+	struct ldco_wire_queued *next;
+	struct ldco_socket *s;
+	unsigned int gen;
+	struct sockaddr_storage src;
+	socklen_t srclen;
+	size_t len;
+	uint8_t pkt[];
 };
 
 /* Which owned socket a peer was created on (ldco_new_peer) */
@@ -177,6 +203,9 @@ struct ldco_context {
 	HANDLE ev;
 #endif
 	bool in_events; /* inside ldco_events_run(): defer socket frees */
+	unsigned int wire_depth; /* inside rx or a dispatch: queue deliveries */
+	struct ldco_wire_queued *wireq, *wireq_tail;
+	unsigned int wireq_len;
 	bool tcp_deferred; /* a TCP socket has tx_deferred set */
 	struct ldco_socket socks[LDCO_MAX_SOCKETS];
 	struct ldco_peer_sock *peer_socks; /* unordered */
@@ -194,10 +223,6 @@ int ldco_events_init(struct ldco_context *dco, int backend_fd);
 void ldco_events_free(struct ldco_context *dco);
 /* A peer is gone, by ldco_del_peer() or the backend: its socket is free */
 void ldco_sock_peer_gone(struct ldco_context *dco, uint32_t peer_id);
-/* Queue a framed packet on TCP connection @s; @data may be dropped when
- * congested.  Sent now, or at the end of the pass for deferred data */
-int ldco_tcp_queue_pkt(struct ldco_socket *s, const uint8_t *pkt, size_t len,
-		       bool data);
 /* Register @peer_id with the backend on socket @s (dco.c, the shims) */
 int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 			  uint32_t tx_id, uint32_t rx_id, struct ldco_socket *s,
@@ -207,6 +232,30 @@ int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 			  const struct in6_addr *vpn_ipv6);
 int ldco_events_run(struct ldco_context *dco,
 		    int (*backend_process)(struct ldco_context *dco));
+/* A packet off @s: data to the engine, control to control_rx */
+void ldco_sock_dispatch(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+			const struct sockaddr *src, socklen_t srclen);
+/* Queue a framed packet on TCP connection @s; @data may be dropped when
+ * congested.  Sent now, or at the end of the pass for deferred data */
+int ldco_tcp_queue_pkt(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+		       bool data);
+
+/* wire.c: wire filters */
+/* Run @s's tx on @p, in @buf of @cap bytes, @len long when offered */
+enum ldco_wire_verdict wire_tx(struct ldco_socket *s, struct ldco_wire_pkt *p,
+			       const uint8_t *buf, size_t cap, size_t len);
+/* A packet off @s through its rx, then dispatched */
+void wire_rx(struct ldco_socket *s, uint8_t *pkt, size_t len,
+	     const struct sockaddr *src, socklen_t srclen);
+/* @l's filter on @conn, which it accepted: 0, or attach()'s error */
+int wire_inherit(const struct ldco_socket *l, struct ldco_socket *conn);
+/* @s closes: its filter goes */
+void wire_detach(struct ldco_socket *s);
+/* Handle what ldco_wire_deliver() queued */
+void wire_drain(struct ldco_context *dco);
+void wire_queue_free(struct ldco_context *dco);
+/* Run the ticks due at @now: the earliest deadline left, or INT64_MAX */
+int64_t wire_ticks(struct ldco_context *dco, int64_t now);
 
 /*
  * socket.c's platform half (socket_linux.c, socket_win.c).  Socket
@@ -299,5 +348,9 @@ int udco_route_add(struct ldco_context *dco, uint32_t peer_id, int family,
 		   const uint8_t *addr, int prefixlen);
 int udco_peer_set_snat(struct ldco_context *dco, uint32_t peer_id, int family,
 		       const uint8_t *local, const uint8_t *peer);
+/* Send @pkt from @s as it is: data, on @peer_id's counters, unless NO_PEER */
+int udco_wire_xmit(struct ldco_context *dco, struct ldco_socket *s,
+		   uint32_t peer_id, const uint8_t *pkt, size_t len,
+		   const struct sockaddr *dst, socklen_t dstlen);
 
 #endif /* LDCO_PRIVATE_H */

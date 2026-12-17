@@ -607,6 +607,180 @@ int ldco_socket_send(ldco_context_t *dco, ldco_socket_t *sock,
 		     socklen_t dstlen);
 
 /* ------------------------------------------------------------------ */
+/* Wire filters                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A wire filter sees each packet an owned socket sends (after encryption)
+ * or receives (before anything else); over TCP, without the length prefix.
+ * It may rewrite, grow, drop, redirect or keep them, and send or deliver
+ * its own.  Userspace backend only.
+ *
+ * A filter is trusted code, next to the keys, and its rx parses what
+ * anyone sends, before authentication: it bounds what it keeps and what it
+ * answers.  Obfuscation is not authentication.
+ *
+ * Everything runs from inside ldco_process_events().  p->data is libdco's
+ * buffer, reused after the callback: a filter keeping a packet copies it.
+ * What tx and rx hand back must lie inside the buffer offered, grown by at
+ * most max_overhead, with an address; else it is dropped.  A delivery from
+ * rx is queued until rx returns (control_rx never nests); a send from tx
+ * goes before the packet.  Link counters count what is sent and what rx
+ * passed on.
+ */
+
+/** What a filter decides for a packet */
+enum ldco_wire_verdict {
+	LDCO_WIRE_PASS, /**< send or deliver it, as the filter left it */
+	LDCO_WIRE_DROP, /**< discard it */
+	LDCO_WIRE_STOLEN, /**< the filter keeps it, to send or deliver later */
+};
+
+/** The most bytes a filter may add to a packet */
+#define LDCO_WIRE_MAX_OVERHEAD 256
+
+/** No peer to count a packet on */
+#define LDCO_WIRE_NO_PEER UINT32_MAX
+
+/** One wire packet, in a buffer with room around it */
+struct ldco_wire_pkt {
+	/** may move within the buffer */
+	uint8_t *data;
+	size_t len;
+	/**
+	 * Free bytes before data and after data + len.  tx: at least
+	 * max_overhead in all.  rx: both 0, the packet lies in a receive
+	 * buffer next to others: it may shrink, not grow.
+	 */
+	size_t headroom, tailroom;
+	/**
+	 * tx: the destination; rx: the source.  The filter may rewrite it:
+	 * to a relay on the way out, back to the peer's on the way in
+	 * (roaming and control_rx see what rx leaves).  Ignored over TCP.
+	 */
+	struct sockaddr_storage addr;
+	socklen_t addrlen;
+	ldco_socket_t *sock;
+	/** tx only: a data packet, else a control one */
+	int is_data;
+	/**
+	 * tx, data: the peer it belongs to, for ldco_wire_send() if the
+	 * filter keeps it.  LDCO_WIRE_NO_PEER on control packets and on rx.
+	 */
+	uint32_t peer_id;
+};
+
+/** A filter: libdco copies it */
+struct ldco_wire_ops {
+	/** sizeof(struct ldco_wire_ops): another is refused */
+	size_t size;
+	/** the most bytes tx adds to one packet, at most
+	 *  LDCO_WIRE_MAX_OVERHEAD */
+	size_t max_overhead;
+	/**
+	 * A UDP socket or a dialed TCP connection starts using the filter, or
+	 * a connection its listener accepted: set *@user to the state the
+	 * other callbacks get for it (NULL is one) and return 0, or a
+	 * negative errno to refuse, which ldco_socket_set_wire() returns, or
+	 * which closes the accepted connection.  @attach_user is what
+	 * ldco_socket_set_wire() got.  NULL: the state is @attach_user.
+	 */
+	int (*attach)(ldco_socket_t *sock, void *attach_user, void **user);
+	/** Either may be NULL: that direction passes untouched */
+	enum ldco_wire_verdict (*tx)(struct ldco_wire_pkt *p, void *user);
+	enum ldco_wire_verdict (*rx)(struct ldco_wire_pkt *p, void *user);
+	/**
+	 * Called within about a second of attach, then once the deadline it
+	 * returned has passed: the milliseconds until the next call, or -1
+	 * for about a second.  0 counts as 1.  Missed deadlines give one
+	 * call.  May be NULL.
+	 */
+	int (*tick)(void *user);
+	/** Once per attach: the socket closed or the filter replaced */
+	void (*detach)(void *user);
+};
+
+/**
+ * ldco_socket_set_wire - attach a filter to an owned socket
+ *
+ * Before the socket carries traffic: a datagram still waiting in the
+ * kernel's queue is filtered.  With a filter, ldco_socket_send() takes
+ * packets of up to 4120 bytes.  Connections a TCP listener accepts inherit
+ * its filter, each with its own attach.  libdco copies @ops.  NULL @ops
+ * removes the filter.
+ *
+ * @return  0; -EOPNOTSUPP on a kernel backend; -EBUSY once libdco sent on
+ *          the socket or handled a packet it received; -EINVAL for a
+ *          max_overhead above LDCO_WIRE_MAX_OVERHEAD or an ops->size
+ *          other than libdco's; attach's error; -EBADF if attach closed
+ *          the socket
+ */
+int ldco_socket_set_wire(ldco_context_t *dco, ldco_socket_t *sock,
+			 const struct ldco_wire_ops *ops, void *user);
+
+/**
+ * ldco_socket_wire_overhead - the filter's max_overhead on @sock, or 0
+ *
+ * Room the tunnel's packets and the control packets lose to the filter.
+ */
+size_t ldco_socket_wire_overhead(const ldco_socket_t *sock);
+
+/**
+ * ldco_wire_send - send a packet the filter made or kept, past its tx
+ *
+ * @peer_id is the peer whose link counters it goes on (a kept data packet
+ * sent later), or LDCO_WIRE_NO_PEER (the filter's own packets).  @dst is
+ * required on UDP, ignored on TCP.
+ *
+ * Over TCP a packet without a peer is never dropped for congestion: a
+ * filter bounds what it sends.
+ *
+ * @return  0; -EBADF for a socket not open; -EOPNOTSUPP on a kernel
+ *          backend; -EINVAL for a listener or a missing @dst; -EMSGSIZE
+ *          for an empty packet or one over 65535 bytes; on TCP as
+ *          ldco_socket_send()
+ */
+int ldco_wire_send(ldco_context_t *dco, ldco_socket_t *sock, uint32_t peer_id,
+		   const uint8_t *pkt, size_t len, const struct sockaddr *dst,
+		   socklen_t dstlen);
+
+/**
+ * ldco_wire_deliver - handle a packet the filter recovered, past its rx
+ *
+ * As if just received on @sock from @src: data to the engine, control to
+ * control_rx.  Outside a pass it is queued for the next one, which it
+ * triggers.
+ *
+ * @return  0; -EBADF for a socket not open; -EOPNOTSUPP on a kernel
+ *          backend; -EINVAL for a listener or, on UDP, a missing or bad
+ *          @src; -EMSGSIZE for an empty packet or one over 65535 bytes;
+ *          -ENOBUFS when too many wait
+ */
+int ldco_wire_deliver(ldco_context_t *dco, ldco_socket_t *sock,
+		      const uint8_t *pkt, size_t len,
+		      const struct sockaddr *src, socklen_t srclen);
+
+/**
+ * The calls a filter makes back into libdco, as a table: an embedder that
+ * loads filters as plugins hands it over, and the plugin never links
+ * libdco (a Windows DLL cannot import from the program that loads it, and
+ * a static libdco exports nothing).
+ */
+struct ldco_wire_host {
+	size_t size; /**< sizeof(struct ldco_wire_host) */
+	int (*send)(ldco_context_t *dco, ldco_socket_t *sock, uint32_t peer_id,
+		    const uint8_t *pkt, size_t len, const struct sockaddr *dst,
+		    socklen_t dstlen);
+	int (*deliver)(ldco_context_t *dco, ldco_socket_t *sock,
+		       const uint8_t *pkt, size_t len,
+		       const struct sockaddr *src, socklen_t srclen);
+	ldco_context_t *(*socket_context)(const ldco_socket_t *sock);
+};
+
+/** ldco_wire_host - the table, valid for the life of the process */
+const struct ldco_wire_host *ldco_wire_host(void);
+
+/* ------------------------------------------------------------------ */
 /* Peer management                                                      */
 /* ------------------------------------------------------------------ */
 

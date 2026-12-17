@@ -5,8 +5,9 @@
  * Both backends are built in, each as a static library whose public names
  * meson renames (dwin_ldco_*, uw_ldco_*, from libdco.def).  Every entry
  * point forwards to the backend the process picked: udco when
- * LIBDCO_BACKEND is "userspace", ovpn-dco-win otherwise.  The pick is made
- * once, on the first call, so contexts never mix.
+ * LIBDCO_BACKEND is "userspace" or the first context was asked on udco,
+ * ovpn-dco-win otherwise.  The first context fixes it, so contexts never
+ * mix.
  *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -22,14 +23,21 @@
 
 static int pick = -1;
 
+/* Fixed by the first context: until then, what the environment says */
 static int use_udco(void)
 {
-	if (pick < 0) {
-		const char *b = getenv("LIBDCO_BACKEND");
+	const char *b;
 
-		pick = b && !strcmp(b, "userspace");
-	}
-	return pick;
+	if (pick >= 0)
+		return pick;
+	b = getenv("LIBDCO_BACKEND");
+	return b && !strcmp(b, "userspace");
+}
+
+static void pick_now(void)
+{
+	if (pick < 0)
+		pick = use_udco();
 }
 
 #define DECL(ret, fn, args) \
@@ -66,6 +74,11 @@ DECL(int, ldco_set_peer, (ldco_context_t *dco, uint32_t peer_id, int keepalive_i
 DECL(int, ldco_socket_close, (ldco_context_t *dco, ldco_socket_t *sock))
 DECL(int, ldco_socket_family, (const ldco_socket_t *sock))
 DECL(int, ldco_socket_local, (const ldco_socket_t *sock, struct sockaddr *addr, socklen_t *addrlen))
+DECL(int, ldco_socket_set_wire, (ldco_context_t *dco, ldco_socket_t *sock, const struct ldco_wire_ops *ops, void *user))
+DECL(size_t, ldco_socket_wire_overhead, (const ldco_socket_t *sock))
+DECL(int, ldco_wire_send, (ldco_context_t *dco, ldco_socket_t *sock, uint32_t peer_id, const uint8_t *pkt, size_t len, const struct sockaddr *dst, socklen_t dstlen))
+DECL(int, ldco_wire_deliver, (ldco_context_t *dco, ldco_socket_t *sock, const uint8_t *pkt, size_t len, const struct sockaddr *src, socklen_t srclen))
+DECL(const struct ldco_wire_host *, ldco_wire_host, (void))
 DECL(int, ldco_socket_send, (ldco_context_t *dco, ldco_socket_t *sock, const uint8_t *pkt, size_t len, const struct sockaddr *dst, socklen_t dstlen))
 DECL(int, ldco_swap_keys, (ldco_context_t *dco, uint32_t peer_id))
 DECL(ldco_socket_t *, ldco_tcp_connect, (ldco_context_t *dco, const struct sockaddr *dst, socklen_t dstlen))
@@ -145,6 +158,7 @@ int ldco_is_userspace(const ldco_context_t *dco)
 ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 			 const struct ldco_callbacks *cbs, void *user_data)
 {
+	pick_now();
 	return FWD(ldco_new, ifname, mode, cbs, user_data);
 }
 
@@ -166,6 +180,7 @@ ldco_context_t *ldco_new_handle(void *dev, ldco_mode_t mode,
 				const struct ldco_callbacks *cbs,
 				void *user_data)
 {
+	pick_now();
 	return FWD(ldco_new_handle, dev, mode, cbs, user_data);
 }
 
@@ -279,4 +294,48 @@ void ldco_userspace_defer_tun(void)
 void ldco_userspace_set_tun_fd(int fd)
 {
 	FWD(ldco_userspace_set_tun_fd, fd);
+}
+
+int ldco_socket_set_wire(ldco_context_t *dco, ldco_socket_t *sock,
+			 const struct ldco_wire_ops *ops, void *user)
+{
+	return FWD(ldco_socket_set_wire, dco, sock, ops, user);
+}
+
+size_t ldco_socket_wire_overhead(const ldco_socket_t *sock)
+{
+	return FWD(ldco_socket_wire_overhead, sock);
+}
+
+int ldco_wire_send(ldco_context_t *dco, ldco_socket_t *sock, uint32_t peer_id,
+		   const uint8_t *pkt, size_t len, const struct sockaddr *dst,
+		   socklen_t dstlen)
+{
+	return FWD(ldco_wire_send, dco, sock, peer_id, pkt, len, dst, dstlen);
+}
+
+int ldco_wire_deliver(ldco_context_t *dco, ldco_socket_t *sock,
+		      const uint8_t *pkt, size_t len,
+		      const struct sockaddr *src, socklen_t srclen)
+{
+	return FWD(ldco_wire_deliver, dco, sock, pkt, len, src, srclen);
+}
+
+static ldco_context_t *socket_context(const ldco_socket_t *sock)
+{
+	return FWD0(ldco_wire_host)->socket_context(sock);
+}
+
+/* Forwards when called, not when fetched: a plugin may get it before the
+ * process picks its backend */
+const struct ldco_wire_host *ldco_wire_host(void)
+{
+	static const struct ldco_wire_host host = {
+		.size = sizeof(host),
+		.send = ldco_wire_send,
+		.deliver = ldco_wire_deliver,
+		.socket_context = socket_context,
+	};
+
+	return &host;
 }

@@ -37,6 +37,7 @@ void udp_batch_add(struct udp_batch *b, int fd, int family,
 	const struct sockaddr *to = os_dst(family, dst, &dstlen, &m6);
 
 	if (len > UDP_BATCH_MAX || dstlen > (socklen_t)sizeof(b->dst)) {
+		udp_batch_flush(b); /* in order */
 		os_sendto(fd, AF_UNSPEC, pkt, len, to, dstlen);
 		return;
 	}

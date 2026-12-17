@@ -67,12 +67,16 @@ static bool is_data(const uint8_t *pkt)
 
 static void sock_release(struct ldco_socket *s)
 {
+	unsigned int gen = s->gen;
+
+	wire_detach(s);
 	if (s->fd >= 0)
 		os_close(s->fd);
 	free(s->rxbuf);
 	free(s->txbuf);
 	memset(s, 0, sizeof(*s));
 	s->fd = -1;
+	s->gen = gen;
 }
 
 void ldco_events_free(struct ldco_context *dco)
@@ -80,6 +84,7 @@ void ldco_events_free(struct ldco_context *dco)
 	for (int i = 0; i < LDCO_MAX_SOCKETS; i++)
 		if (dco->socks[i].used)
 			sock_release(&dco->socks[i]);
+	wire_queue_free(dco);
 	ev_free(dco);
 	free(dco->peer_socks);
 	dco->peer_socks = NULL;
@@ -145,8 +150,12 @@ static struct ldco_socket *sock_alloc(struct ldco_context *dco)
 static int sock_setup(struct ldco_context *dco, struct ldco_socket *s, int fd,
 		      enum ldco_sock_kind kind, int family, uint32_t events)
 {
+	unsigned int gen = s->gen + 1;
+
 	memset(s, 0, sizeof(*s));
 	s->fd = -1;
+	s->gen = gen;
+	s->wire_due = INT64_MAX;
 	if (ev_watch(dco, s, fd, events) < 0) {
 		int err = errno;
 
@@ -345,26 +354,37 @@ static void tcp_connected(struct ldco_socket *s)
 	tcp_flush(s); /* what was queued while connecting */
 }
 
-/*
- * One whole packet off the stream: a data packet to the backend, anything
- * else to the consumer
- */
-static void tcp_dispatch(struct ldco_socket *s, const uint8_t *pkt, size_t len)
+void ldco_sock_dispatch(struct ldco_socket *s, const uint8_t *pkt, size_t len,
+			const struct sockaddr *src, socklen_t srclen)
 {
 	struct ldco_context *dco = s->dco;
 
+	if (len < 1)
+		return;
+	/* deliveries made meanwhile wait: control_rx does not nest */
+	dco->wire_depth++;
 	if (is_data(pkt)) {
 		/* kernel backend: the kernel takes them before they get here */
 		if (dco->udco)
-			udco_rx(dco, s->fd, pkt, len,
-				(const struct sockaddr *)&s->remote,
-				s->remote_len);
-		return;
+			udco_rx(dco, s->fd, pkt, len, src, srclen);
+	} else if (!s->closing && dco->cbs.control_rx) {
+		/* closing: by an earlier callback in this batch */
+		dco->cbs.control_rx(s, pkt, len, src, srclen, dco->user_data);
 	}
-	if (dco->cbs.control_rx)
-		dco->cbs.control_rx(s, pkt, len,
-				    (const struct sockaddr *)&s->remote,
-				    s->remote_len, dco->user_data);
+	dco->wire_depth--;
+	wire_drain(dco);
+}
+
+/* One whole packet off the stream, through the filter if there is one */
+static void tcp_dispatch(struct ldco_socket *s, uint8_t *pkt, size_t len)
+{
+	const struct sockaddr *src = (const struct sockaddr *)&s->remote;
+
+	s->carried = true;
+	if (s->wire.rx)
+		wire_rx(s, pkt, len, src, s->remote_len);
+	else
+		ldco_sock_dispatch(s, pkt, len, src, s->remote_len);
 }
 
 /*
@@ -487,6 +507,10 @@ static void tcp_accept_all(struct ldco_socket *l)
 
 		if (!s)
 			continue; /* table full: the connection is closed */
+		if (l->has_wire && wire_inherit(l, s) < 0) {
+			ldco_socket_close(dco, s);
+			continue;
+		}
 		if (dco->cbs.tcp_accept)
 			dco->cbs.tcp_accept(l, s, (struct sockaddr *)&s->remote,
 					    s->remote_len, dco->user_data);
@@ -586,6 +610,7 @@ int ldco_events_run(struct ldco_context *dco,
 			break;
 		}
 	}
+	wire_drain(dco); /* deliveries made outside rx */
 	tcp_flush_deferred(dco);
 	tcp_report_dead(dco);
 	if (dco->udco)
@@ -753,10 +778,14 @@ int ldco_socket_close(ldco_context_t *dco, ldco_socket_t *s)
 		return -EBUSY;
 	if (!s->dead)
 		ev_unwatch(dco, s->fd);
-	if (dco->in_events)
-		s->closing = true; /* released when the event pass ends */
-	else
+	if (dco->in_events || dco->wire_depth) {
+		/* released when the pass ends: maybe a filter's runs now */
+		s->closing = true;
+		if (!dco->in_events)
+			ev_wake(dco);
+	} else {
 		sock_release(s);
+	}
 	return 0;
 }
 
@@ -819,9 +848,46 @@ int ldco_socket_send(ldco_context_t *dco, ldco_socket_t *s, const uint8_t *pkt,
 
 	if (ret < 0)
 		return ret;
+	if (s->kind == LDCO_SOCK_TCP_LISTEN)
+		return -EINVAL;
+	s->carried = true;
+
+	bool data = len && is_data(pkt);
+
+	uint8_t buf[LDCO_WIRE_BUF];
+	struct ldco_wire_pkt wp;
+
+	if (s->wire.tx) {
+		if (len == 0 || len > LDCO_WIRE_PKT_MAX)
+			return -EMSGSIZE;
+		if (s->kind == LDCO_SOCK_UDP && !dst)
+			return -EDESTADDRREQ;
+		memset(&wp, 0, sizeof(wp));
+		wp.data = buf + LDCO_WIRE_MAX_OVERHEAD;
+		wp.len = len;
+		wp.headroom = LDCO_WIRE_MAX_OVERHEAD;
+		wp.tailroom = sizeof(buf) - LDCO_WIRE_MAX_OVERHEAD - len;
+		memcpy(wp.data, pkt, len);
+		if (dst && (size_t)dstlen <= sizeof(wp.addr)) {
+			memcpy(&wp.addr, dst, dstlen);
+			wp.addrlen = dstlen;
+		}
+		wp.sock = s;
+		wp.peer_id = LDCO_WIRE_NO_PEER;
+		if (wire_tx(s, &wp, buf, sizeof(buf), len) != LDCO_WIRE_PASS)
+			return 0; /* the filter's: dropped or kept */
+		/* after what the filter sent from tx */
+		if (s->kind == LDCO_SOCK_UDP)
+			udco_flush(dco);
+		pkt = wp.data;
+		len = wp.len;
+		dst = (const struct sockaddr *)&wp.addr;
+		dstlen = wp.addrlen;
+	}
+
 	switch (s->kind) {
 	case LDCO_SOCK_TCP:
-		return tcp_queue(s, pkt, len, len && is_data(pkt));
+		return tcp_queue(s, pkt, len, data);
 	case LDCO_SOCK_UDP:
 		if (os_sendto(s->fd, s->family, pkt, len, dst, dstlen) < 0)
 			return -errno;
