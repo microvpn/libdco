@@ -19,9 +19,10 @@
 #include "udco_udp.h"
 
 struct udco_os {
-	/* The timer ticks by setting the context's event (dco->ev) */
+	/* The timer fires by setting the context's event (dco->ev) */
 	PTP_TIMER timer;
-	int64_t next_tick; /* ms, os_now_ms() */
+	HANDLE ev;
+	volatile LONG fired;
 	struct pkt_dev *pkt; /* the tun: ovpn-dco-win in packet mode */
 };
 
@@ -44,34 +45,42 @@ int ldco_userspace_attach_tun_fd(int fd)
 static VOID CALLBACK timer_cb(PTP_CALLBACK_INSTANCE inst, PVOID ctx,
 			      PTP_TIMER timer)
 {
+	struct udco_os *o = ctx;
+
 	(void)inst;
 	(void)timer;
-	SetEvent(ctx);
+	InterlockedExchange(&o->fired, 1);
+	SetEvent(o->ev);
 }
 
 /* dco->ev is up: ldco_events_init() runs first on Windows */
 int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 {
 	struct udco_os *o = calloc(1, sizeof(*o));
-	FILETIME due;
-	ULARGE_INTEGER t;
 
 	if (!o)
 		return -ENOMEM;
-	o->timer = CreateThreadpoolTimer(timer_cb, dco->ev, NULL);
+	o->ev = dco->ev;
+	o->timer = CreateThreadpoolTimer(timer_cb, o, NULL);
 	if (!o->timer) {
 		free(o);
 		return -ENOMEM;
 	}
-	/* negative: relative, in 100 ns; read through the other union member */
-	/* cppcheck-suppress unreadVariable */
-	t.QuadPart = (ULONGLONG)-10000000LL;
-	due.dwLowDateTime = t.LowPart;
-	due.dwHighDateTime = t.HighPart;
-	o->next_tick = os_now_ms() + 1000;
-	SetThreadpoolTimer(o->timer, &due, 1000, 0);
 	*os = o;
 	return 0;
+}
+
+void udco_os_arm(struct udco_os *o, int64_t ms)
+{
+	FILETIME due;
+	ULARGE_INTEGER t;
+
+	/* negative: relative, in 100 ns; read through the other union member */
+	/* cppcheck-suppress unreadVariable */
+	t.QuadPart = (ULONGLONG)(-ms * 10000LL);
+	due.dwLowDateTime = t.LowPart;
+	due.dwHighDateTime = t.HighPart;
+	SetThreadpoolTimer(o->timer, &due, 0, 0);
 }
 
 void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
@@ -128,7 +137,6 @@ int udco_wait_handles(const struct ldco_context *dco, HANDLE *h, int max)
 int udco_process_events(struct ldco_context *dco)
 {
 	struct udco_os *o = udco_os_of(dco);
-	int64_t now = os_now_ms();
 	uint8_t pkt[UDCO_MAX_PKT];
 	size_t len;
 	int burst = 0;
@@ -140,12 +148,7 @@ int udco_process_events(struct ldco_context *dco)
 	if (burst > UDCO_TX_BURST)
 		SetEvent(dco->ev);
 
-	if (now >= o->next_tick) {
-		/* after a sleep, tick once, not once per missed second */
-		o->next_tick = now - o->next_tick > 1000 ? now + 1000 :
-							   o->next_tick + 1000;
-		udco_timer_tick(dco);
-	}
+	udco_timers(dco, InterlockedExchange(&o->fired, 0) != 0);
 	if (o->pkt && !pkt_alive(o->pkt))
 		return -ENODEV; /* the device is gone: no tunnel any more */
 	return 0;

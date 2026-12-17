@@ -85,10 +85,6 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 		err = -errno;
 		goto err;
 	}
-	/* the period is in milliseconds */
-	err = kev_change(o->kq, EV_TIMER, EVFILT_TIMER, EV_ADD, 0, 1000);
-	if (err < 0)
-		goto err;
 	if (pktio_wanted()) {
 		err = kev_change(o->kq, EV_PKTIO, EVFILT_USER,
 				 EV_ADD | EV_CLEAR, 0, 0);
@@ -136,6 +132,14 @@ void udco_os_flush(const struct udco_os *o)
 		pktio_rx_done();
 }
 
+void udco_os_arm(struct udco_os *o, int64_t ms)
+{
+	/* re-adding changes it; in milliseconds.  Coalescing would hold a
+	 * filter's short deadlines for 100 ms or more, so not under 1 s */
+	kev_change(o->kq, EV_TIMER, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+		   ms < 1000 ? NOTE_CRITICAL : 0, (intptr_t)ms);
+}
+
 int udco_get_fd(const struct ldco_context *dco)
 {
 	return udco_os_of(dco)->kq;
@@ -151,7 +155,7 @@ int udco_process_events(struct ldco_context *dco)
 	while ((n = kevent(o->kq, NULL, 0, evs, 4, &now)) > 0) {
 		for (int e = 0; e < n; e++) {
 			if (evs[e].ident == EV_TIMER)
-				udco_timer_tick(dco); /* once, however late */
+				udco_timers(dco, true);
 			else if (evs[e].ident == EV_PKTIO)
 				pktio_drain(dco);
 		}

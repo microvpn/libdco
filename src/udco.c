@@ -145,7 +145,9 @@ struct udco_route {
 };
 
 struct udco {
-	struct udco_os *os; /* the tun and the tick */
+	struct udco_os *os; /* the tun and the timer */
+	int64_t next_tick; /* the engine's 1 s tick, os_now_ms() */
+	int64_t armed; /* when the timer fires */
 	struct udp_batch *txb; /* data packets the pass has not sent yet */
 	struct udco_peer peers[UDCO_MAX_PEERS];
 	struct udco_route routes[UDCO_MAX_ROUTES];
@@ -934,6 +936,23 @@ void udco_timer_tick(struct ldco_context *dco)
 	}
 }
 
+void udco_timers(struct ldco_context *dco, bool fired)
+{
+	struct udco *u = dco->udco;
+	int64_t now = os_now_ms();
+
+	if (!fired && now < u->armed)
+		return;
+	if (now >= u->next_tick) {
+		/* after a sleep, tick once, not once per missed second */
+		u->next_tick = now - u->next_tick >= 500 ? now + 1000 :
+							   u->next_tick + 1000;
+		udco_timer_tick(dco);
+	}
+	u->armed = u->next_tick;
+	udco_os_arm(u->os, u->armed - now < 1 ? 1 : u->armed - now);
+}
+
 /* ------------------------------------------------------------------ */
 /* Peer management                                                      */
 /* ------------------------------------------------------------------ */
@@ -1237,6 +1256,8 @@ int udco_init(struct ldco_context *dco)
 		udco_free(dco);
 		return ret;
 	}
+	u->next_tick = u->armed = os_now_ms() + 1000;
+	udco_os_arm(u->os, 1000);
 	return 0;
 }
 

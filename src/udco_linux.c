@@ -189,14 +189,6 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 	if (o->timer_fd < 0)
 		goto err;
 
-	struct itimerspec its = {
-		.it_interval = { .tv_sec = 1 },
-		.it_value = { .tv_sec = 1 },
-	};
-
-	if (timerfd_settime(o->timer_fd, 0, &its, NULL) < 0)
-		goto err;
-
 	o->epoll_fd = epoll_create1(EPOLL_CLOEXEC);
 	if (o->epoll_fd < 0)
 		goto err;
@@ -282,6 +274,16 @@ static size_t tun_read(struct udco_os *o, uint8_t *buf, size_t cap)
 	return n > 0 ? (size_t)n : 0;
 }
 
+void udco_os_arm(struct udco_os *o, int64_t ms)
+{
+	struct itimerspec its = {
+		.it_value = { .tv_sec = ms / 1000,
+			      .tv_nsec = (ms % 1000) * 1000000 },
+	};
+
+	timerfd_settime(o->timer_fd, 0, &its, NULL);
+}
+
 int udco_get_fd(const struct ldco_context *dco)
 {
 	return udco_os_of(dco)->epoll_fd;
@@ -308,7 +310,7 @@ int udco_process_events(struct ldco_context *dco)
 
 				if (read(o->timer_fd, &ticks,
 					 sizeof(ticks)) > 0)
-					udco_timer_tick(dco);
+					udco_timers(dco, true);
 			} else if (evs[e].data.fd == o->pktio_fd) {
 				uint64_t count;
 
