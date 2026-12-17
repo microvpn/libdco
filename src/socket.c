@@ -536,20 +536,6 @@ static void tcp_report_dead(struct ldco_context *dco)
 /* Event pass                                                           */
 /* ------------------------------------------------------------------ */
 
-/* udco_rx_socket's control-packet callback: forward to the consumer */
-static void sock_control(int socket_fd, const uint8_t *pkt, size_t len,
-			 const struct sockaddr *src, socklen_t srclen,
-			 void *user_data)
-{
-	struct ldco_socket *s = user_data;
-	struct ldco_context *dco = s->dco;
-
-	(void)socket_fd;
-	if (s->closing || !dco->cbs.control_rx)
-		return; /* closed by an earlier callback in this batch */
-	dco->cbs.control_rx(s, pkt, len, src, srclen, dco->user_data);
-}
-
 int ldco_events_run(struct ldco_context *dco,
 		    int (*backend_process)(struct ldco_context *dco))
 {
@@ -582,7 +568,7 @@ int ldco_events_run(struct ldco_context *dco,
 			continue;
 		switch (s->kind) {
 		case LDCO_SOCK_UDP: {
-			int r = udco_rx_socket(dco, s->fd, sock_control, s);
+			int r = udco_rx_socket(s);
 
 			if (r < 0)
 				ret = r;

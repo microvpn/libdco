@@ -51,8 +51,7 @@ void udco_tun_tx(struct ldco_context *dco, uint8_t *pkt, size_t len);
 void udco_timer_tick(struct ldco_context *dco);
 /* One receive of @n bytes: datagrams of @seg bytes but the last, which may
  * be shorter.  How many */
-int udco_rx_split(struct ldco_context *dco, int socket_fd, uint8_t *buf,
-		  size_t n, size_t seg, struct sockaddr *src, socklen_t srclen,
-		  udco_control_cb on_control, void *user_data);
+int udco_rx_split(struct ldco_socket *s, uint8_t *buf, size_t n, size_t seg,
+		  const struct sockaddr *src, socklen_t srclen);
 
 #endif /* UDCO_OS_H */

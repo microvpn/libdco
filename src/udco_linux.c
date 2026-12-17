@@ -334,9 +334,10 @@ int udco_process_events(struct ldco_context *dco)
  */
 #define UDCO_RX_BATCH 16
 
-int udco_rx_socket(struct ldco_context *dco, int socket_fd,
-		   udco_control_cb on_control, void *user_data)
+int udco_rx_socket(struct ldco_socket *s)
 {
+	const int socket_fd = s->fd;
+
 	/* each may hold datagrams UDP_GRO coalesced */
 	static uint8_t bufs[UDCO_RX_BATCH][UDP_RECV_MAX];
 	static union {
@@ -372,11 +373,10 @@ int udco_rx_socket(struct ldco_context *dco, int socket_fd,
 		for (int i = 0; i < n; i++) {
 			size_t len = msgs[i].msg_len;
 
-			total += udco_rx_split(dco, socket_fd, bufs[i], len,
+			total += udco_rx_split(s, bufs[i], len,
 					       udp_gro_seg(&msgs[i].msg_hdr, len),
 					       (struct sockaddr *)&srcs[i],
-					       msgs[i].msg_hdr.msg_namelen,
-					       on_control, user_data);
+					       msgs[i].msg_hdr.msg_namelen);
 		}
 		if (n < UDCO_RX_BATCH)
 			break; /* socket drained */

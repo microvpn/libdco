@@ -152,9 +152,10 @@ int udco_process_events(struct ldco_context *dco)
 }
 
 /* Winsock has no recvmmsg(); URO may coalesce datagrams instead */
-int udco_rx_socket(struct ldco_context *dco, int socket_fd,
-		   udco_control_cb on_control, void *user_data)
+int udco_rx_socket(struct ldco_socket *s)
 {
+	const int socket_fd = s->fd;
+
 	static uint8_t buf[UDP_RECV_MAX];
 	int total = 0;
 
@@ -173,9 +174,8 @@ int udco_rx_socket(struct ldco_context *dco, int socket_fd,
 			}
 			return errno == EWOULDBLOCK ? total : -errno;
 		}
-		total += udco_rx_split(dco, socket_fd, buf, (size_t)n, seg,
-				       (struct sockaddr *)&src, srclen,
-				       on_control, user_data);
+		total += udco_rx_split(s, buf, (size_t)n, seg,
+				       (struct sockaddr *)&src, srclen);
 	}
 	return total;
 }

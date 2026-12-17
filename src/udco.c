@@ -828,10 +828,11 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 }
 
 /* One datagram drained off a socket: decrypt data, hand control back */
-static void rx_one(struct ldco_context *dco, int socket_fd, uint8_t *pkt,
-		   size_t len, struct sockaddr *src, socklen_t srclen,
-		   udco_control_cb on_control, void *user_data)
+static void rx_one(struct ldco_socket *s, uint8_t *pkt, size_t len,
+		   const struct sockaddr *src, socklen_t srclen)
 {
+	struct ldco_context *dco = s->dco;
+
 	if (len < 1)
 		return;
 
@@ -840,16 +841,16 @@ static void rx_one(struct ldco_context *dco, int socket_fd, uint8_t *pkt,
 
 	if (opcode == UDCO_OP_DATA_V2 || opcode == 6) {
 		if (dco->udco)
-			udco_rx(dco, socket_fd, pkt, len, src, srclen);
+			udco_rx(dco, s->fd, pkt, len, src, srclen);
 		/* kernel backend: data never surfaces here */
-	} else if (on_control) {
-		on_control(socket_fd, pkt, len, src, srclen, user_data);
+	} else if (!s->closing && dco->cbs.control_rx) {
+		/* closing: by an earlier callback in this batch */
+		dco->cbs.control_rx(s, pkt, len, src, srclen, dco->user_data);
 	}
 }
 
-int udco_rx_split(struct ldco_context *dco, int socket_fd, uint8_t *buf,
-		  size_t n, size_t seg, struct sockaddr *src, socklen_t srclen,
-		  udco_control_cb on_control, void *user_data)
+int udco_rx_split(struct ldco_socket *s, uint8_t *buf, size_t n, size_t seg,
+		  const struct sockaddr *src, socklen_t srclen)
 {
 	int count = 0;
 
@@ -858,8 +859,7 @@ int udco_rx_split(struct ldco_context *dco, int socket_fd, uint8_t *buf,
 	for (size_t off = 0; off < n; off += seg) {
 		size_t len = n - off < seg ? n - off : seg;
 
-		rx_one(dco, socket_fd, buf + off, len, src, srclen, on_control,
-		       user_data);
+		rx_one(s, buf + off, len, src, srclen);
 		count++;
 	}
 	return count;
