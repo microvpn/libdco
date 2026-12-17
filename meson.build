@@ -179,6 +179,12 @@ else
       dependencies        : [dependency('threads')],
       build_by_default    : false)
     test('packet-io', test_packet_io, timeout : 60)
+    test_snat = executable('test-snat',
+      sources             : ['tests/test_snat.c'],
+      include_directories : inc,
+      link_with           : libdco,
+      build_by_default    : false)
+    test('snat', test_snat, timeout : 60)
 endif
 
 # Optional: a minimal example / smoke-test binary (not installed)

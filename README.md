@@ -188,10 +188,11 @@ libdco is tested end to end through uvpn's integration suite, which runs every
 test on both backends.
 
 `meson test -C build` runs libdco's own unit tests. They cover the owned
-transport sockets (`tests/test_sockets.c`) and the packet interface
+transport sockets (`tests/test_sockets.c`), the packet interface
 (`tests/test_packet_io.c`, which loops packets through a tunnel whose two
-ends are in one process) on the userspace backend without a tun device, so
-they need no privileges. CI runs them on macOS too.
+ends are in one process) and the static source NAT (`tests/test_snat.c`,
+over the same loop) on the userspace backend without a tun device, so they
+need no privileges. CI runs them on macOS too.
 
 On Windows, `tests/test_udco_tun.c` runs udco's packet-mode I/O against a
 scripted device, and `tests/test_win.c` runs against the installed ovpn-dco-win
