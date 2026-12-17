@@ -386,7 +386,7 @@ static inline const struct sockaddr *os_dst(int family,
 #else
 /* Where to send to @dst from a socket of @family: the BSD stacks send to
  * an IPv4 address from a dual-stack socket only as IPv4-mapped, built in
- * @m6
+ * @m6, and take an address only at its exact size
  */
 static inline const struct sockaddr *os_dst(int family,
 					    const struct sockaddr *dst,
@@ -406,6 +406,12 @@ static inline const struct sockaddr *os_dst(int family,
 		*dstlen = sizeof(*m6);
 		return (const struct sockaddr *)m6;
 	}
+	if (dst->sa_family == AF_INET6 &&
+	    *dstlen > (socklen_t)sizeof(struct sockaddr_in6))
+		*dstlen = sizeof(struct sockaddr_in6);
+	else if (dst->sa_family == AF_INET &&
+		 *dstlen > (socklen_t)sizeof(struct sockaddr_in))
+		*dstlen = sizeof(struct sockaddr_in);
 	return dst;
 }
 #endif
