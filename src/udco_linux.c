@@ -234,7 +234,7 @@ err:
 	return err;
 }
 
-void udco_os_free(struct ldco_context *dco, struct udco_os *o)
+void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
 {
 	if (!o)
 		return;
@@ -267,7 +267,7 @@ int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 	return write(o->tun_fd, pkt, len) < 0 ? -errno : 0;
 }
 
-void udco_os_flush(struct udco_os *o)
+void udco_os_flush(const struct udco_os *o)
 {
 	/* tun writes go out one at a time */
 	if (o->pktio_fd >= 0)
@@ -282,7 +282,7 @@ static size_t tun_read(struct udco_os *o, uint8_t *buf, size_t cap)
 	return n > 0 ? (size_t)n : 0;
 }
 
-int udco_get_fd(struct ldco_context *dco)
+int udco_get_fd(const struct ldco_context *dco)
 {
 	return udco_os_of(dco)->epoll_fd;
 }

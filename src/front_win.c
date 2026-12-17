@@ -43,15 +43,15 @@ DECL(int, ldco_del_key, (ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t 
 DECL(int, ldco_del_peer, (ldco_context_t *dco, uint32_t peer_id))
 DECL(void, ldco_free, (ldco_context_t *dco))
 DECL(int, ldco_get_all_peer_stats, (ldco_context_t *dco))
-DECL(int, ldco_get_fd, (ldco_context_t *dco))
-DECL(unsigned int, ldco_get_ifindex, (ldco_context_t *dco))
-DECL(const char *, ldco_get_ifname, (ldco_context_t *dco))
+DECL(int, ldco_get_fd, (const ldco_context_t *dco))
+DECL(unsigned int, ldco_get_ifindex, (const ldco_context_t *dco))
+DECL(const char *, ldco_get_ifname, (const ldco_context_t *dco))
 DECL(int, ldco_get_peer_stats, (ldco_context_t *dco, uint32_t peer_id))
 DECL(const char *, ldco_get_version, (void))
-DECL(ldco_wait_handle_t, ldco_get_wait_handle, (ldco_context_t *dco))
-DECL(int, ldco_get_wait_handles, (ldco_context_t *dco, ldco_wait_handle_t *handles, int max))
+DECL(ldco_wait_handle_t, ldco_get_wait_handle, (const ldco_context_t *dco))
+DECL(int, ldco_get_wait_handles, (const ldco_context_t *dco, ldco_wait_handle_t *handles, int max))
 DECL(int, ldco_is_available, (void))
-DECL(int, ldco_is_userspace, (ldco_context_t *dco))
+DECL(int, ldco_is_userspace, (const ldco_context_t *dco))
 DECL(ldco_context_t *, ldco_new, (const char *ifname, ldco_mode_t mode, const struct ldco_callbacks *cbs, void *user_data))
 DECL(ldco_context_t *, ldco_new_handle, (void *dev, ldco_mode_t mode, const struct ldco_callbacks *cbs, void *user_data))
 DECL(int, ldco_new_key, (ldco_context_t *dco, uint32_t peer_id, int key_id, ldco_key_slot_t slot, ldco_cipher_t cipher, const uint8_t *encrypt_key, size_t encrypt_key_len, const uint8_t *encrypt_nonce_tail, const uint8_t *decrypt_key, size_t decrypt_key_len, const uint8_t *decrypt_nonce_tail))
@@ -94,17 +94,17 @@ int ldco_get_all_peer_stats(ldco_context_t *dco)
 	return FWD(ldco_get_all_peer_stats, dco);
 }
 
-int ldco_get_fd(ldco_context_t *dco)
+int ldco_get_fd(const ldco_context_t *dco)
 {
 	return FWD(ldco_get_fd, dco);
 }
 
-unsigned int ldco_get_ifindex(ldco_context_t *dco)
+unsigned int ldco_get_ifindex(const ldco_context_t *dco)
 {
 	return FWD(ldco_get_ifindex, dco);
 }
 
-const char *ldco_get_ifname(ldco_context_t *dco)
+const char *ldco_get_ifname(const ldco_context_t *dco)
 {
 	return FWD(ldco_get_ifname, dco);
 }
@@ -119,13 +119,13 @@ const char *ldco_get_version(void)
 	return FWD0(ldco_get_version);
 }
 
-ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco)
+ldco_wait_handle_t ldco_get_wait_handle(const ldco_context_t *dco)
 {
 	return FWD(ldco_get_wait_handle, dco);
 }
 
-int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
-			  int max)
+int ldco_get_wait_handles(const ldco_context_t *dco,
+			  ldco_wait_handle_t *handles, int max)
 {
 	return FWD(ldco_get_wait_handles, dco, handles, max);
 }
@@ -135,7 +135,7 @@ int ldco_is_available(void)
 	return FWD0(ldco_is_available);
 }
 
-int ldco_is_userspace(ldco_context_t *dco)
+int ldco_is_userspace(const ldco_context_t *dco)
 {
 	return FWD(ldco_is_userspace, dco);
 }

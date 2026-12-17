@@ -185,7 +185,7 @@ static ldco_context_t *new_ctx(struct state *st)
 }
 
 /* The port @s is bound to */
-static uint16_t bound_port(ldco_socket_t *s)
+static uint16_t bound_port(const ldco_socket_t *s)
 {
 	struct sockaddr_storage ss;
 	socklen_t sl = sizeof(ss);
@@ -413,7 +413,7 @@ static void test_exhaustion(void)
 	CHECK(errno == EMFILE);
 
 	CHECK(ldco_socket_close(dco, socks[7]) == 0);
-	ldco_socket_t *again = ldco_udp_open(dco, 0, 0);
+	const ldco_socket_t *again = ldco_udp_open(dco, 0, 0);
 
 	CHECK(again == socks[7]); /* the freed slot */
 	ldco_free(dco);
@@ -523,7 +523,7 @@ static void test_nested_events(void)
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
 	ldco_socket_t *a = ldco_udp_open(dco, 0, 0);
-	ldco_socket_t *b = ldco_udp_open(dco, 0, 0);
+	const ldco_socket_t *b = ldco_udp_open(dco, 0, 0);
 
 	CHECK(a && b);
 	if (!a || !b)
@@ -570,7 +570,7 @@ static void test_free_closes(void)
 /* ------------------------------------------------------------------ */
 
 /* A plain (not library-owned) TCP client connected to @listener */
-static int raw_connect(ldco_socket_t *listener)
+static int raw_connect(const ldco_socket_t *listener)
 {
 	struct sockaddr_storage dst;
 	socklen_t dl = loopback(ldco_socket_family(listener),
@@ -729,7 +729,7 @@ static void test_tcp_framing(void)
 {
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	static uint8_t big[2 + 3000];
 	int fd = -1;
 
@@ -800,7 +800,7 @@ static void test_tcp_budget(void)
 	enum { PLEN = 1000, QUEUED = 512 * 1024 };
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	static uint8_t frame[2 + PLEN] = { PLEN >> 8, PLEN & 0xff, 7 << 3 };
 	int fd = -1, frames = 0;
 
@@ -856,7 +856,7 @@ static void test_tcp_full_queue(void)
 	enum { PLEN = 60000 };
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	static uint8_t data[PLEN] = { 9 << 3 }, ctrl[PLEN] = { 7 << 3 };
 	int fd = -1, ret = 0;
 
@@ -899,7 +899,7 @@ static void test_tcp_no_fds(void)
 {
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	struct rlimit old, low;
 	int dups[256], ndups = 0, fd = -1;
 
@@ -949,7 +949,7 @@ static void test_tcp_closed(void)
 {
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	int fd1 = -1, fd2 = -1;
 
 	CHECK(l != NULL);

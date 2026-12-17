@@ -43,7 +43,7 @@ void ev_free(struct ldco_context *dco)
 	}
 }
 
-int ev_watch(struct ldco_context *dco, struct ldco_socket *s, int fd,
+int ev_watch(struct ldco_context *dco, const struct ldco_socket *s, int fd,
 	     uint32_t events)
 {
 	(void)s;
@@ -126,17 +126,18 @@ int ev_poll(struct ldco_context *dco, struct ldco_ev *out, bool *backend)
 	return k;
 }
 
-int ev_connect_err(struct ldco_socket *s)
+int ev_connect_err(const struct ldco_socket *s)
 {
 	return s->connect_err;
 }
 
-ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco)
+ldco_wait_handle_t ldco_get_wait_handle(const ldco_context_t *dco)
 {
 	return dco ? dco->ev : NULL;
 }
 
-int ev_wait_handles(struct ldco_context *dco, ldco_wait_handle_t *h, int max)
+int ev_wait_handles(const struct ldco_context *dco, ldco_wait_handle_t *h,
+		    int max)
 {
 	return dco->udco ? udco_wait_handles(dco, h, max) : 0;
 }
@@ -160,7 +161,7 @@ void sock_set_buffers(int fd, int size)
 	os_setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
 }
 
-void sock_udp_setup(struct ldco_context *dco, int fd)
+void sock_udp_setup(const struct ldco_context *dco, int fd)
 {
 	/* An ICMP unreachable must not fail the next recvfrom() */
 	BOOL off = FALSE;

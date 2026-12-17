@@ -85,7 +85,7 @@ void ev_free(struct ldco_context *dco)
 	dco->ev_fd = dco->spare_fd = -1;
 }
 
-int ev_watch(struct ldco_context *dco, struct ldco_socket *s, int fd,
+int ev_watch(struct ldco_context *dco, const struct ldco_socket *s, int fd,
 	     uint32_t events)
 {
 	uint64_t id = (uint64_t)(s - dco->socks) + EV_SOCK;
@@ -106,6 +106,7 @@ int ev_watch(struct ldco_context *dco, struct ldco_socket *s, int fd,
 	return 0;
 }
 
+/* cppcheck-suppress constParameterPointer ; it changes what @dco watches */
 void ev_unwatch(struct ldco_context *dco, int fd)
 {
 	struct kevent kev;
@@ -116,6 +117,7 @@ void ev_unwatch(struct ldco_context *dco, int fd)
 	kev_change(dco->ev_fd, &kev);
 }
 
+/* cppcheck-suppress constParameterPointer ; it changes what @s is watched for */
 int ev_set_write(struct ldco_socket *s, bool want)
 {
 	struct kevent kev;
@@ -126,6 +128,7 @@ int ev_set_write(struct ldco_socket *s, bool want)
 	return kev_change(s->dco->ev_fd, &kev);
 }
 
+/* cppcheck-suppress constParameterPointer ; it wakes @dco */
 void ev_wake(struct ldco_context *dco)
 {
 	struct kevent kev;
@@ -181,7 +184,7 @@ int ev_poll(struct ldco_context *dco, struct ldco_ev *out, bool *backend)
 	return k;
 }
 
-int ev_connect_err(struct ldco_socket *s)
+int ev_connect_err(const struct ldco_socket *s)
 {
 	int err = 0;
 	socklen_t el = sizeof(err);
@@ -191,12 +194,13 @@ int ev_connect_err(struct ldco_socket *s)
 	return err;
 }
 
-ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco)
+ldco_wait_handle_t ldco_get_wait_handle(const ldco_context_t *dco)
 {
 	return ldco_get_fd(dco);
 }
 
-int ev_wait_handles(struct ldco_context *dco, ldco_wait_handle_t *h, int max)
+int ev_wait_handles(const struct ldco_context *dco, ldco_wait_handle_t *h,
+		    int max)
 {
 	(void)dco;
 	(void)h;
@@ -244,7 +248,7 @@ void sock_set_buffers(int fd, int size)
 	setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
 }
 
-void sock_udp_setup(struct ldco_context *dco, int fd)
+void sock_udp_setup(const struct ldco_context *dco, int fd)
 {
 	(void)dco;
 	(void)fd; /* the stack coalesces no datagrams */

@@ -774,13 +774,13 @@ void ldco_free(ldco_context_t *dco)
 /* Event loop integration                                               */
 /* ------------------------------------------------------------------ */
 
-ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco)
+ldco_wait_handle_t ldco_get_wait_handle(const ldco_context_t *dco)
 {
 	return dco ? dco->ev : NULL;
 }
 
-int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
-			  int max)
+int ldco_get_wait_handles(const ldco_context_t *dco,
+			  ldco_wait_handle_t *handles, int max)
 {
 	if (!dco || !handles || max < 1)
 		return -EINVAL;
@@ -788,18 +788,18 @@ int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
 	return 1;
 }
 
-int ldco_get_fd(ldco_context_t *dco)
+int ldco_get_fd(const ldco_context_t *dco)
 {
 	(void)dco;
 	return -1;
 }
 
-const char *ldco_get_ifname(ldco_context_t *dco)
+const char *ldco_get_ifname(const ldco_context_t *dco)
 {
 	return dco ? dco->ifname : NULL;
 }
 
-unsigned int ldco_get_ifindex(ldco_context_t *dco)
+unsigned int ldco_get_ifindex(const ldco_context_t *dco)
 {
 	return dco ? dco->ifindex : 0;
 }
@@ -1150,7 +1150,7 @@ int ldco_del_peer(ldco_context_t *dco, uint32_t peer_id)
 /* The driver's iroute request for @dst4/@dst6 of @peer_id into @r, -EINVAL
  * when the arguments are bad
  */
-static int iroute_of(ldco_context_t *dco, uint32_t peer_id,
+static int iroute_of(const ldco_context_t *dco, uint32_t peer_id,
 		     const struct in_addr *dst4, const struct in6_addr *dst6,
 		     int prefixlen, OVPN_MP_IROUTE *r)
 {
@@ -1358,6 +1358,7 @@ int ldco_swap_keys(ldco_context_t *dco, uint32_t peer_id)
 	return dev_ioctl(dco, OVPN_IOCTL_MP_SWAP_KEYS, &sk, sizeof(sk));
 }
 
+/* cppcheck-suppress constParameterPointer ; the other backends change @dco */
 int ldco_del_key(ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot)
 {
 	(void)peer_id;
@@ -1411,7 +1412,7 @@ int ldco_is_available(void)
 	return driver_version(&v) == 0;
 }
 
-int ldco_is_userspace(ldco_context_t *dco)
+int ldco_is_userspace(const ldco_context_t *dco)
 {
 	(void)dco;
 	return 0;

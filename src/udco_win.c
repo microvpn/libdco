@@ -74,7 +74,7 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 	return 0;
 }
 
-void udco_os_free(struct ldco_context *dco, struct udco_os *o)
+void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
 {
 	(void)dco;
 	if (!o)
@@ -96,18 +96,19 @@ int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 	return pkt_write(o->pkt, pkt, len);
 }
 
-void udco_os_flush(struct udco_os *o)
+void udco_os_flush(const struct udco_os *o)
 {
 	if (o->pkt)
 		pkt_flush(o->pkt);
 }
 
-int udco_get_fd(struct ldco_context *dco)
+int udco_get_fd(const struct ldco_context *dco)
 {
 	(void)dco;
 	return -1; /* the backend sets dco->ev instead */
 }
 
+/* cppcheck-suppress constParameterPointer ; it changes @dco's adapter */
 int udco_attach_dev(struct ldco_context *dco, HANDLE dev)
 {
 	struct udco_os *o = udco_os_of(dco);
@@ -117,9 +118,9 @@ int udco_attach_dev(struct ldco_context *dco, HANDLE dev)
 	return o->pkt ? 0 : -errno;
 }
 
-int udco_wait_handles(struct ldco_context *dco, HANDLE *h, int max)
+int udco_wait_handles(const struct ldco_context *dco, HANDLE *h, int max)
 {
-	struct udco_os *o = udco_os_of(dco);
+	const struct udco_os *o = udco_os_of(dco);
 
 	return o->pkt ? pkt_handles(o->pkt, h, max) : 0;
 }

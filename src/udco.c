@@ -254,7 +254,7 @@ static void peer_update_remote(struct udco_peer *p, const struct sockaddr *src,
 	p->float_pending = true;
 }
 
-static int peer_count(struct udco *u)
+static int peer_count(const struct udco *u)
 {
 	int n = 0;
 
@@ -331,7 +331,7 @@ static struct udco_peer *lookup_peer(struct udco *u, int family,
 	}
 
 	for (int i = 0; i < UDCO_MAX_ROUTES; i++) {
-		struct udco_route *r = &u->routes[i];
+		const struct udco_route *r = &u->routes[i];
 
 		if (!r->used || r->family != family)
 			continue;
@@ -453,11 +453,12 @@ static int replay_check(struct udco_key *k, uint32_t id)
 
 	if (id > k->rx_max) {
 		uint32_t shift = id - k->rx_max;
-		int words = UDCO_REPLAY_WINDOW / 64;
 
 		if (shift >= UDCO_REPLAY_WINDOW) {
 			memset(k->rx_window, 0, sizeof(k->rx_window));
 		} else {
+			int words = UDCO_REPLAY_WINDOW / 64;
+
 			while (shift >= 64) {
 				for (int w = words - 1; w > 0; w--)
 					k->rx_window[w] = k->rx_window[w - 1];
@@ -796,7 +797,7 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 	 * address is legitimately forwarded by it and is accepted.
 	 */
 	uint8_t ver = plain[0] >> 4;
-	struct udco_peer *owner = NULL;
+	const struct udco_peer *owner = NULL;
 
 	if (ver == 4 && plen >= 20)
 		owner = lookup_peer(u, AF_INET, plain + 12);
@@ -1213,7 +1214,7 @@ int udco_del_key(struct ldco_context *dco, uint32_t peer_id,
 /* Lifecycle                                                            */
 /* ------------------------------------------------------------------ */
 
-struct udco_os *udco_os_of(struct ldco_context *dco)
+struct udco_os *udco_os_of(const struct ldco_context *dco)
 {
 	return dco->udco->os;
 }

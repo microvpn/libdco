@@ -147,7 +147,7 @@ static int rtnl_talk(struct rtnl_buf *buf)
 		return -EIO;
 
 	if (nlh->nlmsg_type == NLMSG_ERROR) {
-		struct nlmsgerr *err = NLMSG_DATA(nlh);
+		const struct nlmsgerr *err = NLMSG_DATA(nlh);
 
 		return err->error;
 	}
@@ -262,7 +262,7 @@ static int nl_cb_error(struct sockaddr_nl *nla __attribute__((unused)),
 /* ------------------------------------------------------------------ */
 
 /* libnl < 3.11.0 does not have nla_get_uint(); implement locally. */
-static uint64_t ldco_nla_get_uint(struct nlattr *attr)
+static uint64_t ldco_nla_get_uint(const struct nlattr *attr)
 {
 	return nla_len(attr) == sizeof(uint32_t) ? (uint64_t)nla_get_u32(attr) :
 						   nla_get_u64(attr);
@@ -326,7 +326,8 @@ static int handle_peer_get(struct ldco_context *dco, struct nlattr *attrs[])
 }
 
 /* Verify the message targets our interface; ignore foreign messages. */
-static bool iface_check(struct ldco_context *dco, struct nlattr *attrs[])
+static bool iface_check(const struct ldco_context *dco,
+			struct nlattr *attrs[])
 {
 	if (!attrs[OVPN_A_IFINDEX])
 		return false;
@@ -447,7 +448,7 @@ static int handle_key_swap_ntf(struct ldco_context *dco, struct nlattr *attrs[])
  */
 static int mcast_family_handler(struct nl_msg *msg, void *arg)
 {
-	struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
+	const struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
 	struct nlattr *tb[CTRL_ATTR_MAX + 1];
 	struct ldco_context *dco = arg;
 
@@ -457,7 +458,7 @@ static int mcast_family_handler(struct nl_msg *msg, void *arg)
 	if (!tb[CTRL_ATTR_MCAST_GROUPS])
 		return NL_SKIP;
 
-	struct nlattr *grp;
+	const struct nlattr *grp;
 	int rem;
 
 	nla_for_each_nested(grp, tb[CTRL_ATTR_MCAST_GROUPS], rem) {
@@ -487,7 +488,7 @@ static int ovpn_handle_msg(struct nl_msg *msg, void *arg)
 {
 	struct ldco_context *dco = arg;
 	struct nlmsghdr *nlh = nlmsg_hdr(msg);
-	struct genlmsghdr *gnlh = genlmsg_hdr(nlh);
+	const struct genlmsghdr *gnlh = genlmsg_hdr(nlh);
 
 	/* nlctrl reply: mcast group resolution during init */
 	if (nlh->nlmsg_type == (uint16_t)dco->ctrlid)
@@ -588,7 +589,7 @@ int ldco_nl_recvmsgs(struct ldco_context *dco, const char *prefix)
 	return ret;
 }
 
-struct nl_msg *ldco_nlmsg_create(struct ldco_context *dco, uint8_t cmd)
+struct nl_msg *ldco_nlmsg_create(const struct ldco_context *dco, uint8_t cmd)
 {
 	struct nl_msg *msg = nlmsg_alloc();
 
@@ -903,7 +904,7 @@ void ldco_free(ldco_context_t *dco)
 /* Event loop integration                                               */
 /* ------------------------------------------------------------------ */
 
-int ldco_get_fd(ldco_context_t *dco)
+int ldco_get_fd(const ldco_context_t *dco)
 {
 	return dco ? dco->ev_fd : -1;
 }
@@ -1363,7 +1364,7 @@ int ldco_is_available(void)
 	return ret;
 }
 
-int ldco_is_userspace(ldco_context_t *dco)
+int ldco_is_userspace(const ldco_context_t *dco)
 {
 	return dco && dco->udco ? 1 : 0;
 }

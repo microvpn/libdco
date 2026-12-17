@@ -65,7 +65,7 @@ void ev_free(struct ldco_context *dco)
 	dco->notify_fd = dco->ev_fd = dco->spare_fd = -1;
 }
 
-int ev_watch(struct ldco_context *dco, struct ldco_socket *s, int fd,
+int ev_watch(struct ldco_context *dco, const struct ldco_socket *s, int fd,
 	     uint32_t events)
 {
 	struct epoll_event ev = {
@@ -132,7 +132,7 @@ int ev_poll(struct ldco_context *dco, struct ldco_ev *out, bool *backend)
 	return k;
 }
 
-int ev_connect_err(struct ldco_socket *s)
+int ev_connect_err(const struct ldco_socket *s)
 {
 	int err = 0;
 	socklen_t el = sizeof(err);
@@ -142,12 +142,13 @@ int ev_connect_err(struct ldco_socket *s)
 	return err;
 }
 
-ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco)
+ldco_wait_handle_t ldco_get_wait_handle(const ldco_context_t *dco)
 {
 	return ldco_get_fd(dco);
 }
 
-int ev_wait_handles(struct ldco_context *dco, ldco_wait_handle_t *h, int max)
+int ev_wait_handles(const struct ldco_context *dco, ldco_wait_handle_t *h,
+		    int max)
 {
 	(void)dco;
 	(void)h;
@@ -198,7 +199,7 @@ void sock_set_buffers(int fd, int size)
 		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size));
 }
 
-void sock_udp_setup(struct ldco_context *dco, int fd)
+void sock_udp_setup(const struct ldco_context *dco, int fd)
 {
 	if (dco->udco) /* the kernel's ovpn takes one datagram at a time */
 		udp_enable_gro(fd);

@@ -219,7 +219,7 @@ struct ldco_ev {
 
 void ev_free(struct ldco_context *dco);
 /* Watch @fd, the socket of @s, for @events: 0, or -1 with errno set */
-int ev_watch(struct ldco_context *dco, struct ldco_socket *s, int fd,
+int ev_watch(struct ldco_context *dco, const struct ldco_socket *s, int fd,
 	     uint32_t events);
 void ev_unwatch(struct ldco_context *dco, int fd);
 /* Watch @s for writability or stop: 0, or -1 */
@@ -233,22 +233,23 @@ void ev_read_more(struct ldco_socket *s);
  * How many sockets, or -errno */
 int ev_poll(struct ldco_context *dco, struct ldco_ev *out, bool *backend);
 /* The errno a finished connect on @s ended with, 0 if it connected */
-int ev_connect_err(struct ldco_socket *s);
+int ev_connect_err(const struct ldco_socket *s);
 /* Handles to wait on besides ldco_get_wait_handle()'s, at most @max */
-int ev_wait_handles(struct ldco_context *dco, ldco_wait_handle_t *h, int max);
+int ev_wait_handles(const struct ldco_context *dco, ldco_wait_handle_t *h,
+		    int max);
 /* @dco has a listener */
 void sock_listening(struct ldco_context *dco);
 /* Out of descriptors: refuse one connection pending on @l, if any */
 bool sock_refuse_one(struct ldco_socket *l);
 void sock_set_buffers(int fd, int size);
 /* A new UDP socket of @dco */
-void sock_udp_setup(struct ldco_context *dco, int fd);
+void sock_udp_setup(const struct ldco_context *dco, int fd);
 /* Until @fd can take more, at most @ms: 0, or -errno */
 int sock_wait_writable(int fd, int ms);
 unsigned int sock_ifindex(const char *ifname);
 
 #ifndef LIBDCO_USERSPACE_ONLY
-struct nl_msg *ldco_nlmsg_create(struct ldco_context *dco, uint8_t cmd);
+struct nl_msg *ldco_nlmsg_create(const struct ldco_context *dco, uint8_t cmd);
 int ldco_nl_msg_send(struct ldco_context *dco, struct nl_msg *msg,
 		    const char *prefix);
 int ldco_nl_recvmsgs(struct ldco_context *dco, const char *prefix);
@@ -260,12 +261,12 @@ int ldco_nl_recvmsgs(struct ldco_context *dco, const char *prefix);
 
 int udco_init(struct ldco_context *dco);
 void udco_free(struct ldco_context *dco);
-int udco_get_fd(struct ldco_context *dco);
+int udco_get_fd(const struct ldco_context *dco);
 #ifdef _WIN32
 /* Run the tun over @dev, an ovpn-dco-win device; takes @dev */
 int udco_attach_dev(struct ldco_context *dco, HANDLE dev);
 /* The tun's own handles to wait on, at most @max: how many */
-int udco_wait_handles(struct ldco_context *dco, HANDLE *h, int max);
+int udco_wait_handles(const struct ldco_context *dco, HANDLE *h, int max);
 #endif
 /* Send what the pass queued, to peers and to the tun */
 void udco_flush(struct ldco_context *dco);

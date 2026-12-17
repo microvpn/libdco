@@ -62,6 +62,7 @@ static int kev_change(int kq, uintptr_t ident, int16_t filter, uint16_t flags,
 
 static void pktio_wake(void *arg)
 {
+	/* cppcheck-suppress constVariablePointer ; it wakes @o's kqueue */
 	struct udco_os *o = arg;
 
 	kev_change(o->kq, EV_PKTIO, EVFILT_USER, 0, NOTE_TRIGGER, 0);
@@ -105,7 +106,7 @@ err:
 	return err;
 }
 
-void udco_os_free(struct ldco_context *dco, struct udco_os *o)
+void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
 {
 	(void)dco;
 	if (!o)
@@ -129,13 +130,13 @@ int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 	return 0;
 }
 
-void udco_os_flush(struct udco_os *o)
+void udco_os_flush(const struct udco_os *o)
 {
 	if (o->pktio)
 		pktio_rx_done();
 }
 
-int udco_get_fd(struct ldco_context *dco)
+int udco_get_fd(const struct ldco_context *dco)
 {
 	return udco_os_of(dco)->kq;
 }

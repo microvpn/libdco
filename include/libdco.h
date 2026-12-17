@@ -401,7 +401,7 @@ typedef int ldco_wait_handle_t;
  *
  * @return  the fd or HANDLE; -1 (Linux) or NULL (Windows) on error
  */
-ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco);
+ldco_wait_handle_t ldco_get_wait_handle(const ldco_context_t *dco);
 
 /* Most handles ldco_get_wait_handles() returns */
 #define LDCO_MAX_WAIT_HANDLES 8
@@ -416,8 +416,8 @@ ldco_wait_handle_t ldco_get_wait_handle(ldco_context_t *dco);
  * @return  how many were stored in @handles; -EINVAL, or -ENOBUFS if more
  *          than @max are needed
  */
-int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
-			  int max);
+int ldco_get_wait_handles(const ldco_context_t *dco,
+			  ldco_wait_handle_t *handles, int max);
 
 /**
  * ldco_get_fd - return the file descriptor to poll for library events
@@ -432,7 +432,7 @@ int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
  *
  * @return  fd ≥ 0, or -1 on error (always -1 on Windows)
  */
-int ldco_get_fd(ldco_context_t *dco);
+int ldco_get_fd(const ldco_context_t *dco);
 
 /**
  * ldco_get_ifname - return the name of the interface
@@ -440,7 +440,7 @@ int ldco_get_fd(ldco_context_t *dco);
  * The name given to ldco_new() on Linux; on Windows, the friendly name of
  * the adapter ldco_new() opened (UTF-8).  Valid until ldco_free().
  */
-const char *ldco_get_ifname(ldco_context_t *dco);
+const char *ldco_get_ifname(const ldco_context_t *dco);
 
 /**
  * ldco_get_ifindex - return the interface index of the interface
@@ -451,7 +451,7 @@ const char *ldco_get_ifname(ldco_context_t *dco);
  *
  * @return  the index, or 0 if unknown
  */
-unsigned int ldco_get_ifindex(ldco_context_t *dco);
+unsigned int ldco_get_ifindex(const ldco_context_t *dco);
 
 /**
  * ldco_process_events - read and dispatch pending events
@@ -809,7 +809,7 @@ int ldco_is_available(void);
  *          0 for the kernel backend.  On Windows, where the process picks
  *          one backend for every context, @dco may be NULL.
  */
-int ldco_is_userspace(ldco_context_t *dco);
+int ldco_is_userspace(const ldco_context_t *dco);
 
 /**
  * ldco_get_version - return a string identifying the kernel module version

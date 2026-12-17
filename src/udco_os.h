@@ -35,16 +35,16 @@
 struct udco_os;
 
 int udco_os_init(struct ldco_context *dco, struct udco_os **os);
-void udco_os_free(struct ldco_context *dco, struct udco_os *os);
+void udco_os_free(const struct ldco_context *dco, struct udco_os *os);
 /* Whether a tun is attached to take packets */
 bool udco_os_tun_up(const struct udco_os *os);
 /* Hand one packet to the OS: 0, or negative errno */
 int udco_os_tun_write(struct udco_os *os, const uint8_t *pkt, size_t len);
 /* Send what tun writes the pass queued */
-void udco_os_flush(struct udco_os *os);
+void udco_os_flush(const struct udco_os *os);
 
 /* udco.c, for the platform half */
-struct udco_os *udco_os_of(struct ldco_context *dco);
+struct udco_os *udco_os_of(const struct ldco_context *dco);
 /* One packet off the tun: route, encrypt, send */
 void udco_tun_tx(struct ldco_context *dco, uint8_t *pkt, size_t len);
 /* Once a second: keepalives and peer expiry */

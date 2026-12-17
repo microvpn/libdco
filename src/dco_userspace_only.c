@@ -122,7 +122,7 @@ void ldco_free(ldco_context_t *dco)
 	free(dco);
 }
 
-int ldco_get_fd(ldco_context_t *dco)
+int ldco_get_fd(const ldco_context_t *dco)
 {
 	return dco ? dco->ev_fd : -1;
 }
@@ -226,7 +226,7 @@ int ldco_is_available(void)
 	return 1; /* no kernel module needed */
 }
 
-int ldco_is_userspace(ldco_context_t *dco)
+int ldco_is_userspace(const ldco_context_t *dco)
 {
 	(void)dco;
 	return 1; /* userspace-only build */

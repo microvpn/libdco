@@ -167,7 +167,7 @@ static void pump(struct state *st, int ms)
 }
 
 /* Where @s receives, on the loopback */
-static void local_addr(ldco_socket_t *s, struct sockaddr_storage *ss)
+static void local_addr(const ldco_socket_t *s, struct sockaddr_storage *ss)
 {
 	socklen_t sl = sizeof(*ss);
 

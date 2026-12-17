@@ -120,7 +120,7 @@ static void pump_until(struct state *st, const int *count, int want, int ms)
 	}
 }
 
-static uint16_t bound_port(ldco_socket_t *s)
+static uint16_t bound_port(const ldco_socket_t *s)
 {
 	struct sockaddr_storage ss;
 	socklen_t sl = sizeof(ss);
@@ -198,7 +198,7 @@ static void test_connect(void)
 {
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	struct sockaddr_in dst;
 
 	CHECK(l != NULL);
@@ -236,7 +236,7 @@ static void test_framing(void)
 {
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	static uint8_t big[2 + 3000];
 	SOCKET s = INVALID_SOCKET;
 
@@ -305,7 +305,7 @@ static void test_queue(void)
 	enum { N = 1500, LEN = 1400 };
 	struct state st;
 	ldco_context_t *dco = new_ctx(&st);
-	ldco_socket_t *l = ldco_tcp_listen(dco, 0);
+	const ldco_socket_t *l = ldco_tcp_listen(dco, 0);
 	static uint8_t pkt[LEN], got[2 + LEN];
 	SOCKET s = INVALID_SOCKET;
 	int sent = 0;
@@ -362,8 +362,8 @@ static void test_refused(void)
 	struct sockaddr_in dst;
 
 	ldco_socket_close(dco, l); /* nothing listens on @port now */
-	ldco_socket_t *c = ldco_tcp_connect(dco, (struct sockaddr *)&dst,
-					    loopback4(port, &dst));
+	const ldco_socket_t *c = ldco_tcp_connect(dco, (struct sockaddr *)&dst,
+						  loopback4(port, &dst));
 
 	CHECK(c != NULL);
 	pump_until(&st, &st.nclosed, 1, 5000);

@@ -771,8 +771,8 @@ int ldco_socket_close(ldco_context_t *dco, ldco_socket_t *s)
 	return 0;
 }
 
-int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
-			  int max)
+int ldco_get_wait_handles(const ldco_context_t *dco,
+			  ldco_wait_handle_t *handles, int max)
 {
 	int n = 0;
 
@@ -790,12 +790,12 @@ int ldco_get_wait_handles(ldco_context_t *dco, ldco_wait_handle_t *handles,
 	return n;
 }
 
-const char *ldco_get_ifname(ldco_context_t *dco)
+const char *ldco_get_ifname(const ldco_context_t *dco)
 {
 	return dco ? dco->ifname : NULL;
 }
 
-unsigned int ldco_get_ifindex(ldco_context_t *dco)
+unsigned int ldco_get_ifindex(const ldco_context_t *dco)
 {
 	if (!dco)
 		return 0;
@@ -822,6 +822,7 @@ int ldco_socket_local(const ldco_socket_t *s, struct sockaddr *addr,
 	return 0;
 }
 
+/* cppcheck-suppress constParameterPointer ; sending is no read of @dco */
 int ldco_socket_send(ldco_context_t *dco, ldco_socket_t *s, const uint8_t *pkt,
 		     size_t len, const struct sockaddr *dst, socklen_t dstlen)
 {

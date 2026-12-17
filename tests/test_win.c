@@ -59,7 +59,7 @@ static void on_peer_del(uint32_t peer_id, ldco_del_peer_reason_t reason,
 }
 
 /* The port @s is bound to, host order */
-static int local_port(ldco_socket_t *s)
+static int local_port(const ldco_socket_t *s)
 {
 	struct sockaddr_storage ss;
 	socklen_t sl = sizeof(ss);
