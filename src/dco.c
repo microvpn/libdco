@@ -730,42 +730,65 @@ static bool ldco_backend_userspace(void)
 	return env && strcmp(env, "userspace") == 0;
 }
 
+static bool ifname_ok(const char *ifname)
+{
+	return ifname && *ifname && strlen(ifname) < IFNAMSIZ;
+}
+
+static ldco_context_t *udco_new(const char *ifname, ldco_mode_t mode,
+				const struct ldco_callbacks *cbs,
+				void *user_data)
+{
+	struct ldco_context *dco = calloc(1, sizeof(*dco));
+	int ret;
+
+	if (!dco)
+		return NULL;
+	dco->ev_fd = dco->notify_fd = dco->spare_fd = -1;
+	strncpy(dco->ifname, ifname, IFNAMSIZ - 1);
+	dco->mode = mode;
+	dco->user_data = user_data;
+	if (cbs)
+		dco->cbs = *cbs;
+	ret = udco_init(dco);
+	if (ret < 0) {
+		free(dco);
+		errno = -ret;
+		return NULL;
+	}
+	ret = ldco_events_init(dco, udco_get_fd(dco));
+	if (ret < 0) {
+		udco_free(dco);
+		free(dco);
+		errno = -ret;
+		return NULL;
+	}
+	return dco;
+}
+
+ldco_context_t *ldco_new_userspace(const char *ifname, ldco_mode_t mode,
+				   const struct ldco_callbacks *cbs,
+				   void *user_data)
+{
+	if (!ifname_ok(ifname)) {
+		errno = EINVAL;
+		return NULL;
+	}
+	return udco_new(ifname, mode, cbs, user_data);
+}
+
 ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 		       const struct ldco_callbacks *cbs, void *user_data)
 {
 	int ret;
 
-	if (!ifname || !*ifname || strlen(ifname) >= IFNAMSIZ) {
+	if (!ifname_ok(ifname)) {
 		errno = EINVAL;
 		return NULL;
 	}
 
-	if (ldco_backend_userspace()) {
-		struct ldco_context *dco = calloc(1, sizeof(*dco));
-
-		if (!dco)
-			return NULL;
-		dco->ev_fd = dco->notify_fd = dco->spare_fd = -1;
-		strncpy(dco->ifname, ifname, IFNAMSIZ - 1);
-		dco->mode = mode;
-		dco->user_data = user_data;
-		if (cbs)
-			dco->cbs = *cbs;
-		ret = udco_init(dco);
-		if (ret < 0) {
-			free(dco);
-			errno = -ret;
-			return NULL;
-		}
-		ret = ldco_events_init(dco, udco_get_fd(dco));
-		if (ret < 0) {
-			udco_free(dco);
-			free(dco);
-			errno = -ret;
-			return NULL;
-		}
-		return dco;
-	}
+	if (ldco_backend_userspace())
+		return udco_new(ifname, mode, cbs, user_data);
 
 	ret = ovpn_iface_new(ifname, mode);
 	if (ret < 0) {

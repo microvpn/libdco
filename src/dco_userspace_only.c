@@ -81,6 +81,13 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 	return ctx_new(ifname, mode, cbs, user_data);
 }
 
+ldco_context_t *ldco_new_userspace(const char *ifname, ldco_mode_t mode,
+				   const struct ldco_callbacks *cbs,
+				   void *user_data)
+{
+	return ldco_new(ifname, mode, cbs, user_data);
+}
+
 #ifdef _WIN32
 ldco_context_t *ldco_new_handle(void *dev, ldco_mode_t mode,
 				const struct ldco_callbacks *cbs,

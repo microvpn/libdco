@@ -14,15 +14,16 @@
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "libdco.h"
 
+static int pick = -1;
+
 static int use_udco(void)
 {
-	static int pick = -1;
-
 	if (pick < 0) {
 		const char *b = getenv("LIBDCO_BACKEND");
 
@@ -53,6 +54,7 @@ DECL(int, ldco_get_wait_handles, (const ldco_context_t *dco, ldco_wait_handle_t 
 DECL(int, ldco_is_available, (void))
 DECL(int, ldco_is_userspace, (const ldco_context_t *dco))
 DECL(ldco_context_t *, ldco_new, (const char *ifname, ldco_mode_t mode, const struct ldco_callbacks *cbs, void *user_data))
+DECL(ldco_context_t *, ldco_new_userspace, (const char *ifname, ldco_mode_t mode, const struct ldco_callbacks *cbs, void *user_data))
 DECL(ldco_context_t *, ldco_new_handle, (void *dev, ldco_mode_t mode, const struct ldco_callbacks *cbs, void *user_data))
 DECL(int, ldco_new_key, (ldco_context_t *dco, uint32_t peer_id, int key_id, ldco_key_slot_t slot, ldco_cipher_t cipher, const uint8_t *encrypt_key, size_t encrypt_key_len, const uint8_t *encrypt_nonce_tail, const uint8_t *decrypt_key, size_t decrypt_key_len, const uint8_t *decrypt_nonce_tail))
 DECL(int, ldco_new_peer, (ldco_context_t *dco, uint32_t peer_id, uint32_t tx_id, uint32_t rx_id, ldco_socket_t *sock, const struct sockaddr *local, const struct sockaddr *remote, const struct in_addr *vpn_ipv4, const struct in6_addr *vpn_ipv6))
@@ -144,6 +146,20 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 			 const struct ldco_callbacks *cbs, void *user_data)
 {
 	return FWD(ldco_new, ifname, mode, cbs, user_data);
+}
+
+/* The first context picks udco for the process; after ovpn-dco-win, EBUSY */
+ldco_context_t *ldco_new_userspace(const char *ifname, ldco_mode_t mode,
+				   const struct ldco_callbacks *cbs,
+				   void *user_data)
+{
+	if (pick < 0)
+		pick = 1;
+	if (!pick) {
+		errno = EBUSY;
+		return NULL;
+	}
+	return uw_ldco_new_userspace(ifname, mode, cbs, user_data);
 }
 
 ldco_context_t *ldco_new_handle(void *dev, ldco_mode_t mode,

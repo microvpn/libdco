@@ -339,6 +339,17 @@ int ldco_userspace_tx(const uint8_t *pkt, size_t len);
 ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 		       const struct ldco_callbacks *cbs, void *user_data);
 
+/**
+ * ldco_new_userspace - as ldco_new(), on the userspace backend
+ *
+ * Whatever LIBDCO_BACKEND says: for a consumer that needs udco, e.g. for a
+ * wire filter (ldco_socket_set_wire()).  On Windows the backend is one per
+ * process: EBUSY once the process has used ovpn-dco-win.
+ */
+ldco_context_t *ldco_new_userspace(const char *ifname, ldco_mode_t mode,
+				   const struct ldco_callbacks *cbs,
+				   void *user_data);
+
 #ifdef _WIN32
 /**
  * ldco_new_handle - initialise the library on an adapter opened elsewhere
