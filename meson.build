@@ -185,6 +185,12 @@ else
       link_with           : libdco,
       build_by_default    : false)
     test('snat', test_snat, timeout : 60)
+    test_wire = executable('test-wire',
+      sources             : ['tests/test_wire.c'],
+      include_directories : inc,
+      link_with           : libdco,
+      build_by_default    : false)
+    test('wire', test_wire, timeout : 60)
 endif
 
 # Static analysis: `meson compile -C build cppcheck`.  It checks what this
