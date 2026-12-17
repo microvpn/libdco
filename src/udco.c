@@ -581,7 +581,9 @@ static void csum_replace_addr(uint8_t *csum, const uint8_t *old,
  * checksum and the transport checksum (the pseudo-header carries the
  * addresses).  Best-effort: only a directly-addressed (no IPv6 extension
  * header) TCP/UDP/ICMPv6 checksum is corrected — anything else still gets a
- * valid IP header, the guarantee a 1:1 static NAT can make. */
+ * valid IP header, the guarantee a 1:1 static NAT can make.  Only the first
+ * IPv4 fragment has a transport header: in a later one those bytes are
+ * payload, and stay as they are. */
 static void nat_rewrite(uint8_t *pkt, size_t len, bool v6, int off,
 			const uint8_t *neu)
 {
@@ -599,7 +601,8 @@ static void nat_rewrite(uint8_t *pkt, size_t len, bool v6, int off,
 		if (ihl < 20 || (size_t)ihl > len)
 			return;
 		csum_replace_addr(pkt + 10, old, neu, 4); /* IP header csum */
-		proto = pkt[9];
+		/* a later fragment: no transport header to fix */
+		proto = get_be16(pkt + 6) & 0x1FFF ? -1 : pkt[9];
 		l4off = ihl;
 	} else {
 		proto = pkt[6];
