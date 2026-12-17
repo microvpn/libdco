@@ -324,6 +324,8 @@ int main(void)
 		int before = failures;
 
 		tests[i].fn();
+		/* cppcheck does not see fn() change failures */
+		/* cppcheck-suppress knownConditionTrueFalse */
 		printf("%s %s\n", failures == before ? "PASS" : "FAIL",
 		       tests[i].name);
 	}

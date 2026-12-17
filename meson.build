@@ -187,6 +187,50 @@ else
     test('snat', test_snat, timeout : 60)
 endif
 
+# Static analysis: `meson compile -C build cppcheck`.  It checks what this
+# build compiles, with its flags, from the compile database.
+cppcheck = find_program('cppcheck', required : false)
+# It reads the top-level build's compile database, so not as a subproject.
+if cppcheck.found() and not meson.is_subproject()
+  # The compile database carries no macro the compiler predefines; without
+  # the host's, cppcheck would check the other platforms' halves instead.
+  if is_windows
+    cppcheck_args = ['-D_WIN32']
+    if cc.get_id() != 'msvc'
+      cppcheck_args += ['-D__MINGW32__']
+    endif
+  elif is_darwin
+    cppcheck_args = ['-D__APPLE__']
+  else
+    cppcheck_args = ['-D__linux__']
+  endif
+  # The dependencies' headers are not ours to fix.  Only the finding they
+  # have is suppressed there: an error in a header stops the analysis of
+  # every file that includes it, and has to show.  The pattern ends in a
+  # dot for cppcheck not to read a drive letter's colon as the one before a
+  # line number.
+  dep_incdirs = []
+  foreach d : deps
+    if d.type_name() == 'pkgconfig'
+      incdir = d.get_variable(pkgconfig : 'includedir', default_value : '')
+      if incdir != '' and incdir not in dep_incdirs
+        dep_incdirs   += incdir
+        cppcheck_args += ['--suppress=constParameterPointer:' + incdir / '**.h']
+      endif
+    endif
+  endforeach
+  run_target('cppcheck',
+    command : [cppcheck,
+               '--project=' + meson.project_build_root() / 'compile_commands.json',
+               '--enable=warning,style,performance,portability',
+               '--inline-suppr',
+               '--suppress=missingIncludeSystem',
+               '--error-exitcode=1',
+               '--quiet'] + cppcheck_args)
+elif not cppcheck.found()
+  message('cppcheck not found: no cppcheck target')
+endif
+
 # Optional: a minimal example / smoke-test binary (not installed)
 if get_option('examples')
   executable('dco-version',

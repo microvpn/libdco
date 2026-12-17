@@ -57,6 +57,8 @@
 struct rtnl_buf {
 	struct nlmsghdr nlh;
 	struct ifinfomsg ifi;
+	/* the attributes' room, written through rtnl_buf_tail() */
+	/* cppcheck-suppress unusedStructMember */
 	uint8_t data[512];
 };
 

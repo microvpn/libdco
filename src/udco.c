@@ -681,6 +681,8 @@ void udco_tun_tx(struct ldco_context *dco, uint8_t *pkt, size_t len)
 		p = lookup_peer(u, AF_INET, pkt + 16);
 	else if (ver == 6 && len >= 40)
 		p = lookup_peer(u, AF_INET6, pkt + 24);
+	/* cppcheck 2.20 takes neither assignment above for one */
+	/* cppcheck-suppress knownConditionTrueFalse */
 	if (!p)
 		p = sole_peer(u);
 	if (!p)

@@ -48,6 +48,10 @@ ninja -C build
 meson install -C build      # libdco.so, libdco.h, libdco.pc
 ```
 
+`meson compile -C build cppcheck` runs cppcheck, if it is installed, over what
+the build compiles. It needs cppcheck 2.19 or later; CI runs it with 2.19
+(Ubuntu 26.04's), and another version may report something else.
+
 To use wolfSSL instead of OpenSSL: `meson setup build -Dcrypto=wolfssl`.
 
 Platforms without libnl or the kernel module can build udco alone:

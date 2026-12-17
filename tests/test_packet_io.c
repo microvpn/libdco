@@ -297,6 +297,7 @@ static void *sender(void *arg)
 		} else if (ret == -EAGAIN) {
 			usleep(1000);
 		} else {
+			/* cppcheck-suppress intToPointerCast */
 			return (void *)1;
 		}
 	}
@@ -309,6 +310,7 @@ static void test_threaded(void)
 	struct state st;
 	ldco_context_t *dco = new_tunnel(&st);
 	pthread_t thr;
+	/* cppcheck-suppress intToPointerCast */
 	void *res = (void *)1;
 
 	if (pthread_create(&thr, NULL, sender, NULL) != 0) {
@@ -420,6 +422,8 @@ int main(void)
 		int before = failures;
 
 		tests[i].fn();
+		/* cppcheck does not see fn() change failures */
+		/* cppcheck-suppress knownConditionTrueFalse */
 		printf("%s %s\n", failures == before ? "PASS" : "FAIL",
 		       tests[i].name);
 	}
