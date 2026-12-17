@@ -986,7 +986,8 @@ static int sock_check(const struct ldco_context *dco,
 /* The driver's multisocket mode is UDP only */
 ldco_socket_t *ldco_tcp_listen(ldco_context_t *dco, uint16_t port)
 {
-	(void)dco, (void)port;
+	(void)dco;
+	(void)port;
 	errno = EOPNOTSUPP;
 	return NULL;
 }
@@ -994,7 +995,9 @@ ldco_socket_t *ldco_tcp_listen(ldco_context_t *dco, uint16_t port)
 ldco_socket_t *ldco_tcp_connect(ldco_context_t *dco, const struct sockaddr *dst,
 				socklen_t dstlen)
 {
-	(void)dco, (void)dst, (void)dstlen;
+	(void)dco;
+	(void)dst;
+	(void)dstlen;
 	errno = EOPNOTSUPP;
 	return NULL;
 }
@@ -1194,7 +1197,11 @@ int ldco_route_del(ldco_context_t *dco, uint32_t peer_id,
 int ldco_peer_set_snat(ldco_context_t *dco, uint32_t peer_id, int family,
 		       const void *local, const void *peer)
 {
-	(void)dco, (void)peer_id, (void)family, (void)local, (void)peer;
+	(void)dco;
+	(void)peer_id;
+	(void)family;
+	(void)local;
+	(void)peer;
 	return 0; /* userspace backend only */
 }
 
@@ -1353,7 +1360,8 @@ int ldco_swap_keys(ldco_context_t *dco, uint32_t peer_id)
 
 int ldco_del_key(ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot)
 {
-	(void)peer_id, (void)slot;
+	(void)peer_id;
+	(void)slot;
 	/* The driver has no call for it; the next swap replaces the key */
 	return dco ? 0 : -EINVAL;
 }

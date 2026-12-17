@@ -43,7 +43,8 @@ static ldco_del_peer_reason_t del_reason;
 static void on_peer_stats(uint32_t peer_id, const struct ldco_peer_stats *st,
 			  void *user_data)
 {
-	(void)st, (void)user_data;
+	(void)st;
+	(void)user_data;
 	stats_count++;
 	stats_peer = peer_id;
 }
@@ -73,7 +74,8 @@ static void on_control_rx(ldco_socket_t *sock, const uint8_t *pkt, size_t len,
 			  const struct sockaddr *src, socklen_t srclen,
 			  void *user_data)
 {
-	(void)srclen, (void)user_data;
+	(void)srclen;
+	(void)user_data;
 	got_nested = ldco_process_events(the_dco);
 	if (close_in_cb)
 		got_close = ldco_socket_close(the_dco, sock);

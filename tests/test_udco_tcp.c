@@ -334,11 +334,13 @@ static void test_queue(void)
 	CHECK(sent > 100 && sent < N); /* filled the queue */
 	for (int i = 0; i < sent; i++) {
 		if (!raw_read(&st, s, got, sizeof(got))) {
+			/* cppcheck-suppress incorrectStringBooleanError */
 			CHECK(!"short read");
 			break;
 		}
 		if (got[0] != LEN >> 8 || got[1] != (LEN & 0xff) ||
 		    got[3] != (uint8_t)(i >> 8) || got[4] != (uint8_t)i) {
+			/* cppcheck-suppress incorrectStringBooleanError */
 			CHECK(!"packet out of order or misframed");
 			break;
 		}

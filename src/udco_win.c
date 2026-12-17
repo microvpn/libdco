@@ -63,7 +63,8 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 		free(o);
 		return -ENOMEM;
 	}
-	/* negative: relative, in 100 ns */
+	/* negative: relative, in 100 ns; read through the other union member */
+	/* cppcheck-suppress unreadVariable */
 	t.QuadPart = (ULONGLONG)-10000000LL;
 	due.dwLowDateTime = t.LowPart;
 	due.dwHighDateTime = t.HighPart;
