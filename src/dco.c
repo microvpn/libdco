@@ -968,6 +968,26 @@ static int send_peer_cmd(struct ldco_context *dco, const char *prefix,
 	return ldco_nl_msg_send(dco, msg, prefix);
 }
 
+/* Send @cmd for @peer_id in an OVPN_A_PEER nest. */
+static int send_peer_id_cmd(struct ldco_context *dco, const char *prefix,
+			    uint8_t cmd, uint32_t peer_id)
+{
+	return send_peer_cmd(dco, prefix, cmd, OVPN_A_PEER, OVPN_A_PEER_ID,
+			     peer_id, 0, 0);
+}
+
+/*
+ * Send @cmd for @peer_id in an OVPN_A_KEYCONF nest, with @slot_type = @slot
+ * unless @slot_type is 0.
+ */
+static int send_keyconf_cmd(struct ldco_context *dco, const char *prefix,
+			    uint8_t cmd, uint32_t peer_id, int slot_type,
+			    uint32_t slot)
+{
+	return send_peer_cmd(dco, prefix, cmd, OVPN_A_KEYCONF,
+			     OVPN_A_KEYCONF_PEER_ID, peer_id, slot_type, slot);
+}
+
 int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 			  uint32_t tx_id, uint32_t rx_id, struct ldco_socket *s,
 			  const struct sockaddr *local,
@@ -1103,8 +1123,7 @@ int ldco_del_peer(ldco_context_t *dco, uint32_t peer_id)
 	ldco_sock_peer_gone(dco, peer_id);
 	if (dco->udco)
 		return udco_del_peer(dco, peer_id);
-	return send_peer_cmd(dco, __func__, OVPN_CMD_PEER_DEL, OVPN_A_PEER,
-			     OVPN_A_PEER_ID, peer_id, 0, 0);
+	return send_peer_id_cmd(dco, __func__, OVPN_CMD_PEER_DEL, peer_id);
 }
 
 int ldco_get_peer_stats(ldco_context_t *dco, uint32_t peer_id)
@@ -1113,8 +1132,7 @@ int ldco_get_peer_stats(ldco_context_t *dco, uint32_t peer_id)
 		return udco_get_peer_stats(dco, peer_id);
 	if (dco->locked)
 		return 0;
-	return send_peer_cmd(dco, __func__, OVPN_CMD_PEER_GET, OVPN_A_PEER,
-			     OVPN_A_PEER_ID, peer_id, 0, 0);
+	return send_peer_id_cmd(dco, __func__, OVPN_CMD_PEER_GET, peer_id);
 }
 
 int ldco_get_all_peer_stats(ldco_context_t *dco)
@@ -1222,17 +1240,16 @@ int ldco_swap_keys(ldco_context_t *dco, uint32_t peer_id)
 {
 	if (dco->udco)
 		return udco_swap_keys(dco, peer_id);
-	return send_peer_cmd(dco, __func__, OVPN_CMD_KEY_SWAP, OVPN_A_KEYCONF,
-			     OVPN_A_KEYCONF_PEER_ID, peer_id, 0, 0);
+	return send_keyconf_cmd(dco, __func__, OVPN_CMD_KEY_SWAP, peer_id, 0,
+				0);
 }
 
 int ldco_del_key(ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot)
 {
 	if (dco->udco)
 		return udco_del_key(dco, peer_id, slot);
-	return send_peer_cmd(dco, __func__, OVPN_CMD_KEY_DEL, OVPN_A_KEYCONF,
-			     OVPN_A_KEYCONF_PEER_ID, peer_id,
-			     OVPN_A_KEYCONF_SLOT, slot);
+	return send_keyconf_cmd(dco, __func__, OVPN_CMD_KEY_DEL, peer_id,
+				OVPN_A_KEYCONF_SLOT, slot);
 }
 
 int ldco_route_add(ldco_context_t *dco, uint32_t peer_id,
