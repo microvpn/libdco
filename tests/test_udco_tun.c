@@ -166,7 +166,7 @@ static BOOL fake_cancel(HANDLE dev, LPOVERLAPPED ov)
 	return TRUE;
 }
 
-/* The pending read posted @nth after the oldest */
+/* The pending read posted @nth after the oldest, NULL if there is none */
 static struct req *pending_read(int nth)
 {
 	struct req *o = NULL;
@@ -178,6 +178,8 @@ static struct req *pending_read(int nth)
 			if (reqs[i].pending && reqs[i].seq > last &&
 			    (!o || reqs[i].seq < o->seq))
 				o = &reqs[i];
+		if (!o)
+			return NULL;
 		last = o->seq;
 	}
 	return o;
@@ -202,24 +204,27 @@ static void make_pkt(uint8_t *p, USHORT len, uint8_t first)
 }
 
 /* Fill read @r with packets of @lens bytes, packet k made with first + k,
- * padding every packet but the last
+ * padding every packet but the last: false if there is no read to fill
  */
-static void deliver_to(struct req *r, const USHORT *lens, int count,
+static bool deliver_to(struct req *r, const USHORT *lens, int count,
 		       uint8_t first)
 {
 	DWORD off = 0;
 
+	if (!r)
+		return false;
 	for (int k = 0; k < count; k++) {
 		make_pkt(r->buf + off, lens[k], (uint8_t)(first + k));
 		off += k + 1 < count ? (DWORD)OVPN_PKT_RECORD_SIZE(lens[k]) :
 				       lens[k];
 	}
 	complete(r, off, 0);
+	return true;
 }
 
-static void deliver(const USHORT *lens, int count, uint8_t first)
+static bool deliver(const USHORT *lens, int count, uint8_t first)
 {
-	deliver_to(oldest_read(), lens, count, first);
+	return deliver_to(oldest_read(), lens, count, first);
 }
 
 static bool is_pkt(const uint8_t *p, size_t len, uint8_t first)
@@ -255,8 +260,8 @@ int main(void)
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 0); /* nothing yet */
 
 	/* three records in the first read, one in the second */
-	deliver(three, 3, 10);
-	deliver(one, 1, 50);
+	CHECK(deliver(three, 3, 10));
+	CHECK(deliver(one, 1, 50));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 21 && is_pkt(buf, 21, 10));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 1500 && is_pkt(buf, 1500, 11));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 63 && is_pkt(buf, 63, 12));
@@ -273,11 +278,11 @@ int main(void)
 	 */
 	struct req *second = pending_read(1);
 
-	deliver_to(second, one, 1, 70);
+	CHECK(deliver_to(second, one, 1, 70));
 	CHECK(WaitForSingleObject(h[0], 0) == WAIT_OBJECT_0);
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 0);
 	CHECK(WaitForSingleObject(h[0], 0) == WAIT_TIMEOUT);
-	deliver(one, 1, 60);
+	CHECK(deliver(one, 1, 60));
 	CHECK(WaitForSingleObject(h[0], 0) == WAIT_OBJECT_0);
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 40 && is_pkt(buf, 40, 60));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 40 && is_pkt(buf, 40, 70));
@@ -288,22 +293,24 @@ int main(void)
 	 */
 	static const USHORT two[] = { 40, 40 };
 
-	deliver(two, 2, 80);
+	CHECK(deliver(two, 2, 80));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 40 && is_pkt(buf, 40, 80));
-	deliver_to(pending_read(0), one, 1, 90); /* B, the next pending */
+	/* B, the next pending */
+	CHECK(deliver_to(pending_read(0), one, 1, 90));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 40 && is_pkt(buf, 40, 81));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 40 && is_pkt(buf, 40, 90));
 	CHECK(pkt_read(d, buf, sizeof(buf)) == 0);
 	CHECK(WaitForSingleObject(h[0], 0) == WAIT_TIMEOUT);
 
 	/* a packet larger than the caller's buffer is dropped */
-	deliver(three, 3, 10);
+	CHECK(deliver(three, 3, 10));
 	CHECK(pkt_read(d, buf, 100) == 21);
 	CHECK(pkt_read(d, buf, 100) == 63 && is_pkt(buf, 63, 12));
 
 	/* a packet whose IP length runs past the read: the rest is dropped */
 	struct req *bad = oldest_read();
 
+	CHECK(bad);
 	make_pkt(bad->buf, 40, 1);
 	make_pkt(bad->buf + 40, 100, 2);
 	complete(bad, 40 + 60, 0);
