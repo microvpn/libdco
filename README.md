@@ -78,8 +78,9 @@ run meson from a Developer Command Prompt, or pass `--vsenv`.
 ## Choosing a backend
 
 The kernel backend is the default. Setting `LIBDCO_BACKEND=userspace` in the
-environment makes `ldco_new()` start udco instead; `ldco_is_userspace()`
-reports which one is active.
+environment makes `ldco_new()` start udco instead, and
+`ldco_new_userspace()` always does; `ldco_is_userspace()` reports which one
+is active.
 
 udco gets the tunnel's packets in one of three ways. On Linux it creates a
 tun device named after the interface by default, and
@@ -138,6 +139,23 @@ connection that fails or closes is reported once through the `socket_closed`
 callback; the application then deletes its peer and closes the socket.
 
 udco currently supports AES-GCM keys and up to 32 peers per interface.
+
+## Wire filters
+
+On udco, `ldco_socket_set_wire()` puts a filter on an owned socket: code
+that sees every packet as it goes on the wire, after encryption, and as it
+comes off it, before anything else. It may rewrite, grow, drop, redirect or
+keep packets, and send or deliver packets of its own with `ldco_wire_send()`
+and `ldco_wire_deliver()`; its `tick` runs when it asks. That covers
+obfuscation, encapsulation, padding and relays. Over TCP it sees each packet
+without the length prefix. Connections a listener accepts inherit its
+filter. The calls also come as a table, `ldco_wire_host()`, so a filter
+loaded as a plugin never links libdco.
+
+A filter is trusted code, and its `rx` parses whatever anyone sends to the
+port before any authentication. `include/libdco.h` has the rules;
+`examples/` has three filters (XOR, padding, a relay) that
+`tests/test_wire.c` runs.
 
 ## Usage
 
