@@ -522,6 +522,43 @@ static int ovpn_handle_msg(struct nl_msg *msg, void *arg)
 /* Internal send / receive helpers                                       */
 /* ------------------------------------------------------------------ */
 
+/* A negative libnl error code (-NLE_*) as a negative errno */
+static int nl_errno(int nlerr)
+{
+	switch (-nlerr) {
+	case NLE_INTR:
+		return -EINTR;
+	case NLE_AGAIN:
+		return -EAGAIN;
+	case NLE_NOMEM:
+		return -ENOMEM;
+	case NLE_EXIST:
+		return -EEXIST;
+	case NLE_INVAL:
+		return -EINVAL;
+	case NLE_RANGE:
+		return -ERANGE;
+	case NLE_MSGSIZE:
+		return -EMSGSIZE;
+	case NLE_OPNOTSUPP:
+		return -EOPNOTSUPP;
+	case NLE_AF_NOSUPPORT:
+		return -EAFNOSUPPORT;
+	case NLE_OBJ_NOTFOUND:
+		return -ENOENT;
+	case NLE_BUSY:
+		return -EBUSY;
+	case NLE_NOACCESS:
+		return -EACCES;
+	case NLE_PERM:
+		return -EPERM;
+	case NLE_NODEV:
+		return -ENODEV;
+	default:
+		return -EIO;
+	}
+}
+
 int ldco_nl_recvmsgs(struct ldco_context *dco, const char *prefix)
 {
 	dco->locked = true;
@@ -624,7 +661,7 @@ int ldco_nl_msg_send(struct ldco_context *dco, struct nl_msg *msg,
 			/* fatal receive error: stop, don't spin forever */
 			dco->status = 0;
 			ldco_drain_pending(dco);
-			return ret;
+			return nl_errno(ret);
 		}
 	}
 
@@ -737,6 +774,7 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 
 	if (!dco) {
 		ovpn_iface_del(if_nametoindex(ifname));
+		errno = ENOMEM;
 		return NULL;
 	}
 
@@ -749,10 +787,12 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 		dco->cbs = *cbs;
 
 	if (!dco->ifindex) {
+		ret = -errno;
 		fprintf(stderr, "libdco: cannot get ifindex for %s\n", ifname);
 		goto err_iface;
 	}
 
+	ret = -ENOMEM;
 	dco->nl_sock = nl_socket_alloc();
 	if (!dco->nl_sock)
 		goto err_iface;
@@ -761,6 +801,7 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 	if (ret) {
 		fprintf(stderr, "libdco: cannot connect to genl: %s\n",
 			nl_geterror(ret));
+		ret = nl_errno(ret);
 		goto err_iface;
 	}
 
@@ -780,9 +821,11 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 	if (dco->ovpn_dco_id < 0) {
 		fprintf(stderr, "libdco: cannot resolve ovpn genl family: %s\n",
 			nl_geterror(dco->ovpn_dco_id));
+		ret = nl_errno(dco->ovpn_dco_id);
 		goto err_iface;
 	}
 
+	ret = -ENOMEM;
 	dco->nl_cb = nl_cb_alloc(NL_CB_DEFAULT);
 	if (!dco->nl_cb)
 		goto err_iface;
@@ -807,6 +850,7 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 	if (ret) {
 		fprintf(stderr, "libdco: cannot join peers mcast group: %s\n",
 			nl_geterror(ret));
+		ret = nl_errno(ret);
 		goto err_iface;
 	}
 
@@ -832,8 +876,10 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 	return dco;
 
 err_iface:
+	/* the cleanup's syscalls may change errno: set it last */
 	ovpn_iface_del(dco->ifindex);
 	ldco_context_free(dco);
+	errno = ret ? -ret : EIO;
 	return NULL;
 }
 
