@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include "libdco.h"
+#include "wire_examples.h"
 
 static int failures;
 
@@ -1170,6 +1171,79 @@ static void test_relay(void)
 	ctx_free();
 }
 
+/* The examples: XOR and padding both ends, a relay at one */
+static void test_examples(void)
+{
+	static const uint8_t key[] = { 1, 2, 3, 4, 5 };
+	struct wire_xor *x = wire_xor_new(key, sizeof(key));
+	struct wire_pad *pad = wire_pad_new(64);
+	struct sockaddr_storage raw_addr, addr_b;
+	ldco_socket_t *a, *b;
+	uint8_t ctl[CTL_LEN], seen[256];
+
+	CHECK(x && pad);
+	CHECK(!wire_xor_new(key, 0) && !wire_pad_new(1) && !wire_pad_new(255));
+
+	for (int which = 0; which < 2; which++) {
+		const struct ldco_wire_ops *ops = which ? &wire_pad_ops :
+							  &wire_xor_ops;
+		void *st = which ? (void *)pad : (void *)x;
+
+		ctx_new();
+		a = ldco_udp_open(g.dco, 0, 0);
+		b = ldco_udp_open(g.dco, 0, 0);
+		CHECK(ldco_socket_set_wire(g.dco, a, ops, st) == 0);
+		CHECK(ldco_socket_set_wire(g.dco, b, ops, st) == 0);
+		CHECK(ldco_socket_wire_overhead(a) == ops->max_overhead);
+		add_peers(a, b, false);
+		send_data(10);
+		pump(&g.nrx, 10, 2000);
+		CHECK(g.nrx == 10 && g.nbad == 0);
+		local_addr(b, &addr_b);
+		make_ctl(ctl, 6);
+		CHECK(ldco_socket_send(g.dco, a, ctl, sizeof(ctl),
+				       (struct sockaddr *)&addr_b,
+				       sizeof(addr_b)) == 0);
+		pump(&g.nctl, 1, 2000);
+		CHECK(g.nctl == 1 && memcmp(g.ctl[0].pkt, ctl, CTL_LEN) == 0);
+
+		int raw = raw_socket(&raw_addr);
+		CHECK(ldco_socket_send(g.dco, a, ctl, sizeof(ctl),
+				       (struct sockaddr *)&raw_addr,
+				       sizeof(raw_addr)) == 0);
+		usleep(50000);
+		ssize_t n = recv(raw, seen, sizeof(seen), MSG_DONTWAIT);
+
+		if (which)
+			CHECK(n == 64 && memcmp(seen, ctl, CTL_LEN) == 0);
+		else
+			CHECK(n == CTL_LEN && seen[0] == (ctl[0] ^ key[0]));
+		close(raw);
+		ctx_free();
+	}
+
+	/* relay: a's packets for b go through it; b needs no filter */
+	ctx_new();
+	a = ldco_udp_open(g.dco, 0, 0);
+	b = ldco_udp_open(g.dco, 0, 0);
+	g.relay_fd = raw_socket(&raw_addr);
+	local_addr(b, &g.relay_to);
+	struct wire_relay *r = wire_relay_new(
+		(struct sockaddr *)&g.relay_to, sizeof(struct sockaddr_in6),
+		(struct sockaddr *)&raw_addr, sizeof(struct sockaddr_in6));
+
+	CHECK(r && ldco_socket_set_wire(g.dco, a, &wire_relay_ops, r) == 0);
+	add_peers(a, b, false);
+	send_data(10);
+	pump(&g.nrx, 10, 2000);
+	CHECK(g.nrx == 10 && g.nbad == 0);
+	ctx_free();
+	wire_relay_free(r);
+
+	wire_xor_free(x);
+	wire_pad_free(pad);
+}
+
 int main(void)
 {
 	test_xor_both();
@@ -1184,6 +1258,7 @@ int main(void)
 	test_tick();
 	test_tcp();
 	test_relay();
+	test_examples();
 	if (failures) {
 		fprintf(stderr, "%d check(s) failed\n", failures);
 		return 1;

@@ -185,10 +185,15 @@ else
       link_with           : libdco,
       build_by_default    : false)
     test('snat', test_snat, timeout : 60)
+    # examples/: built and tested, not installed
+    wire_examples = static_library('wire-examples',
+      sources             : ['examples/wire_xor.c', 'examples/wire_pad.c',
+                             'examples/wire_relay.c'],
+      include_directories : inc)
     test_wire = executable('test-wire',
       sources             : ['tests/test_wire.c'],
-      include_directories : inc,
-      link_with           : libdco,
+      include_directories : [inc, include_directories('examples')],
+      link_with           : [libdco, wire_examples],
       build_by_default    : false)
     test('wire', test_wire, timeout : 60)
 endif
