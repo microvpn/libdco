@@ -1,7 +1,4 @@
 option('examples', type : 'boolean', value : false,
   description : 'Build example programs')
-option('crypto', type : 'combo', choices : ['openssl', 'wolfssl'],
-  value : 'openssl',
-  description : 'Crypto backend for the userspace data plane (udco)')
 option('userspace_only', type : 'boolean', value : false,
   description : 'Build udco alone, without the kernel backend and libnl')

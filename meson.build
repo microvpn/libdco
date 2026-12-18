@@ -55,18 +55,9 @@ if is_windows
     lib_args = {'vs_module_defs' : 'src/win/libdco.def',
                 'link_with'      : [dwin, udco]}
 else
-    # Crypto backend for the userspace data plane (udco.c): OpenSSL's
-    # libcrypto by default, or wolfSSL's OpenSSL compat layer via
-    # -Dcrypto=wolfssl (same convention as uvpn).
+    # crypto for the userspace data plane (udco.c)
     c_args = []
-    if get_option('crypto') == 'wolfssl'
-        wolfssl = dependency('wolfssl')
-        wolfssl_incdir = wolfssl.get_variable(pkgconfig : 'includedir') / 'wolfssl'
-        crypto_deps = [wolfssl]
-        c_args += ['-include', 'wolfssl/options.h', '-I' + wolfssl_incdir]
-    else
-        crypto_deps = [dependency('libcrypto', required : true)]
-    endif
+    crypto_deps = [dependency('libcrypto')]
 
     # each platform's halves of socket.c, udco.c and udco_udp.c
     os = is_darwin ? 'darwin' : 'linux'
