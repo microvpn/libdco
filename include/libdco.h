@@ -820,7 +820,9 @@ const struct ldco_wire_host *ldco_wire_host(void);
  *          of another context, a listener, or a missing or extra @remote;
  *          on a TCP connection, -ENOTCONN when it is not up or is gone,
  *          -EBUSY when it already carries a peer, -ETIMEDOUT when its
- *          send queue could not be sent)
+ *          send queue could not be sent; -EOPNOTSUPP when @rx_id is not
+ *          @peer_id and the kernel cannot match an rx_id: mainline ovpn
+ *          cannot)
  */
 int ldco_new_peer(ldco_context_t *dco, uint32_t peer_id, uint32_t tx_id,
 		  uint32_t rx_id, ldco_socket_t *sock,

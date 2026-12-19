@@ -161,6 +161,10 @@ struct ldco_context {
 	unsigned int ifindex;
 
 	int status; /* drives synchronous cmd completion: 1 = pending   */
+	/* the attribute the kernel refused, in the last request, as one it
+	 * does not know: its offset from the request's header; 0 = none.
+	 * Valid until the next request; read by ldco_backend_new_peer() */
+	uint32_t unknown_attr;
 	bool locked; /* re-entrancy guard: set while inside nl_recvmsgs() */
 	bool draining; /* re-entrancy guard for ldco_drain_pending()         */
 

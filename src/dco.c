@@ -216,15 +216,17 @@ static int nl_cb_finish(struct nl_msg *msg __attribute__((unused)), void *arg)
 	return NL_SKIP;
 }
 
+#define UNKNOWN_ATTR_MSG "Unknown attribute type"
+
 static int nl_cb_error(struct sockaddr_nl *nla __attribute__((unused)),
 		       struct nlmsgerr *err, void *arg)
 {
 	struct nlmsghdr *nlh = (struct nlmsghdr *)err - 1;
 	int len = nlh->nlmsg_len;
 	int ack_len = sizeof(*nlh) + sizeof(int) + sizeof(*nlh);
-	int *ret = arg;
+	struct ldco_context *dco = arg;
 
-	*ret = err->error;
+	dco->status = err->error;
 
 	/* Skip, not stop: stopping turns the errno into an NLE_* code */
 	if (!(nlh->nlmsg_flags & NLM_F_ACK_TLVS))
@@ -242,10 +244,16 @@ static int nl_cb_error(struct sockaddr_nl *nla __attribute__((unused)),
 	nla_parse(tb, _DCO_NLMSGERR_ATTR_MAX, attrs, len - ack_len, NULL);
 
 	if (tb[_DCO_NLMSGERR_ATTR_MSG]) {
-		int slen = (int)strnlen(nla_data(tb[_DCO_NLMSGERR_ATTR_MSG]),
-					nla_len(tb[_DCO_NLMSGERR_ATTR_MSG]));
-		fprintf(stderr, "libdco: kernel error: %.*s\n", slen,
-			(char *)nla_data(tb[_DCO_NLMSGERR_ATTR_MSG]));
+		const char *m = nla_data(tb[_DCO_NLMSGERR_ATTR_MSG]);
+		int slen = (int)strnlen(m, nla_len(tb[_DCO_NLMSGERR_ATTR_MSG]));
+
+		fprintf(stderr, "libdco: kernel error: %.*s\n", slen, m);
+		/* the netlink core's words for an attribute past the policy */
+		if (tb[_DCO_NLMSGERR_ATTR_OFFS] &&
+		    slen == (int)strlen(UNKNOWN_ATTR_MSG) &&
+		    !memcmp(m, UNKNOWN_ATTR_MSG, (size_t)slen))
+			dco->unknown_attr =
+				nla_get_u32(tb[_DCO_NLMSGERR_ATTR_OFFS]);
 	}
 	if (tb[_DCO_NLMSGERR_ATTR_MISS_TYPE])
 		fprintf(stderr, "libdco: missing required attribute type %u\n",
@@ -626,6 +634,7 @@ int ldco_nl_msg_send(struct ldco_context *dco, struct nl_msg *msg,
 	int ret;
 
 	dco->status = 1;
+	dco->unknown_attr = 0;
 	ret = nl_send_auto(dco->nl_sock, msg);
 	nlmsg_free(msg);
 	if (ret < 0) {
@@ -858,7 +867,7 @@ ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 
 	nl_socket_set_cb(dco->nl_sock, dco->nl_cb);
 
-	nl_cb_err(dco->nl_cb, NL_CB_CUSTOM, nl_cb_error, &dco->status);
+	nl_cb_err(dco->nl_cb, NL_CB_CUSTOM, nl_cb_error, dco);
 	nl_cb_set(dco->nl_cb, NL_CB_FINISH, NL_CB_CUSTOM, nl_cb_finish,
 		  &dco->status);
 	nl_cb_set(dco->nl_cb, NL_CB_ACK, NL_CB_CUSTOM, nl_cb_finish,
@@ -981,6 +990,10 @@ static void dispatch_one(struct ldco_context *dco,
  */
 static void ldco_drain_pending(struct ldco_context *dco)
 {
+	/* a callback's own request must not overwrite what the request
+	 * draining us reads once we return */
+	uint32_t unknown_attr = dco->unknown_attr;
+
 	if (dco->draining)
 		return;
 	dco->draining = true;
@@ -992,6 +1005,7 @@ static void ldco_drain_pending(struct ldco_context *dco)
 		dispatch_one(dco, &ev);
 	}
 	dco->draining = false;
+	dco->unknown_attr = unknown_attr;
 }
 
 /* The backend's own events: netlink notifications, or udco's tun + timer */
@@ -1073,6 +1087,8 @@ int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 				     vpn_ipv4, vpn_ipv6);
 
 	struct nl_msg *msg = ldco_nlmsg_create(dco, OVPN_CMD_PEER_NEW);
+	uint32_t rx_at = 0; /* where OVPN_A_PEER_RX_ID goes, if sent */
+	int ret;
 
 	if (!msg)
 		return -ENOMEM;
@@ -1091,8 +1107,11 @@ int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 	 */
 	if (tx_id != peer_id && nla_put_u32(msg, OVPN_A_PEER_TX_ID, tx_id) < 0)
 		goto err;
-	if (rx_id != peer_id && nla_put_u32(msg, OVPN_A_PEER_RX_ID, rx_id) < 0)
-		goto err;
+	if (rx_id != peer_id) {
+		rx_at = NLMSG_ALIGN(nlmsg_hdr(msg)->nlmsg_len);
+		if (nla_put_u32(msg, OVPN_A_PEER_RX_ID, rx_id) < 0)
+			goto err;
+	}
 	if (nla_put_u32(msg, OVPN_A_PEER_SOCKET, (uint32_t)s->fd) < 0)
 		goto err;
 
@@ -1147,7 +1166,11 @@ int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 		goto err;
 
 	nla_nest_end(msg, peer_nest);
-	return ldco_nl_msg_send(dco, msg, __func__);
+	ret = ldco_nl_msg_send(dco, msg, __func__);
+	/* a kernel that knows no rx_id refuses the attribute as unknown */
+	if (ret == -EINVAL && rx_at && dco->unknown_attr == rx_at)
+		return -EOPNOTSUPP;
+	return ret;
 
 err:
 	nlmsg_free(msg);
