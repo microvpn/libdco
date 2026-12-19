@@ -400,6 +400,72 @@ static void test_cleared(void)
 	ldco_free(dco);
 }
 
+/* A lone peer that is its own remote: what it sends comes back through it */
+static ldco_context_t *new_lone(struct state *st)
+{
+	static const uint8_t key[32] = { 0xc1, 2, 3, 4, 5, 6, 7, 8 };
+	static const uint8_t tail[LDCO_NONCE_TAIL_SIZE] = { 0xc2, 1 };
+	struct ldco_callbacks cbs = { 0 };
+	struct sockaddr_storage addr;
+	struct in_addr ip = { htonl(0x0a000001) };
+	ldco_socket_t *a;
+
+	memset(st, 0, sizeof(*st));
+	ldco_userspace_set_packet_io(&PACKET_IO, st);
+	st->dco = ldco_new("ldcotest0", LDCO_MODE_MP, &cbs, st);
+	a = st->dco ? ldco_udp_open(st->dco, 0, 0) : NULL;
+	if (!a) {
+		perror("cannot open the lone peer's socket");
+		exit(1);
+	}
+	local_addr(a, &addr);
+	if (ldco_new_peer(st->dco, 1, 5, 5, a, NULL, (struct sockaddr *)&addr,
+			  &ip, NULL) < 0 ||
+	    ldco_new_key(st->dco, 1, 0, LDCO_KEY_SLOT_PRIMARY,
+			 LDCO_CIPHER_AES_GCM, key, sizeof(key), tail, key,
+			 sizeof(key), tail) < 0) {
+		fprintf(stderr, "cannot set the lone peer up\n");
+		exit(1);
+	}
+	return st->dco;
+}
+
+/* Hand in a packet from @src to @dst; returns whether it came back out */
+static bool lone_send(struct state *st, uint32_t src, uint32_t dst)
+{
+	uint8_t pkt[PKT_LEN];
+	int before = st->nrx;
+
+	make_pkt(pkt, 0);
+	src = htonl(src);
+	dst = htonl(dst);
+	memcpy(pkt + 12, &src, 4);
+	memcpy(pkt + 16, &dst, 4);
+	CHECK(ldco_userspace_tx(pkt, sizeof(pkt)) == 0);
+	pump_until(st, &st->nrx, before + 1, 300);
+	return st->nrx > before;
+}
+
+/* A lone peer is held to its own addresses, as with more peers, until it
+ * is made a router: then it routes every address no peer serves. */
+static void test_lone_router(void)
+{
+	const uint32_t own = 0x0a000001, other = 0x0a140001;
+	struct state st;
+	ldco_context_t *dco = new_lone(&st);
+
+	CHECK(lone_send(&st, own, own));
+	CHECK(!lone_send(&st, own, other)); /* not sent */
+	CHECK(!lone_send(&st, other, own)); /* not delivered */
+
+	CHECK(ldco_peer_set_router(dco, 1, 1) == 0);
+	CHECK(lone_send(&st, own, other));
+	CHECK(lone_send(&st, other, own));
+
+	CHECK(ldco_peer_set_router(dco, 2, 1) == -ENOENT);
+	ldco_free(dco);
+}
+
 int main(void)
 {
 	setenv("LIBDCO_BACKEND", "userspace", 1);
@@ -415,6 +481,7 @@ int main(void)
 		{ "reset_live", test_reset_live },
 		{ "second_engine", test_second_engine },
 		{ "cleared", test_cleared },
+		{ "lone_router", test_lone_router },
 	};
 
 	setvbuf(stdout, NULL, _IOLBF, 0);
