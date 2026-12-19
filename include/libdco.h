@@ -887,6 +887,22 @@ int ldco_route_del(ldco_context_t *dco, uint32_t peer_id,
 		  int prefixlen);
 
 /**
+ * ldco_peer_set_router - whether a lone peer routes every address
+ *
+ * In multi-peer mode a peer stands for its VPN addresses and routes only:
+ * other sources from it are dropped, other destinations not sent to it.
+ * @router 1 makes a peer, while it is the only one, stand for every
+ * address no peer serves, as a client needs from the server it pulled.
+ * Peers start with @router 0.
+ *
+ * Userspace backend only: the kernel and Windows driver backends check
+ * against the system routes, so this is a no-op there and returns 0.
+ *
+ * @return  0 on success, -ENOENT for an unknown @peer_id
+ */
+int ldco_peer_set_router(ldco_context_t *dco, uint32_t peer_id, int router);
+
+/**
  * ldco_peer_set_snat - static per-peer source-NAT for a single-address tun
  *
  * For embedders whose device carries a single VPN address (Android's

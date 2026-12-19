@@ -346,6 +346,8 @@ int udco_route_del(struct ldco_context *dco, uint32_t peer_id, int family,
 		   const uint8_t *addr, int prefixlen);
 int udco_route_add(struct ldco_context *dco, uint32_t peer_id, int family,
 		   const uint8_t *addr, int prefixlen);
+int udco_peer_set_router(struct ldco_context *dco, uint32_t peer_id,
+			 bool router);
 int udco_peer_set_snat(struct ldco_context *dco, uint32_t peer_id, int family,
 		       const uint8_t *local, const uint8_t *peer);
 /* Send @pkt from @s as it is: data, on @peer_id's counters, unless NO_PEER */

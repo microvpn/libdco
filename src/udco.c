@@ -103,6 +103,7 @@ struct udco_peer {
 	bool has_vpn4, has_vpn6;
 	struct in_addr vpn4;
 	struct in6_addr vpn6;
+	bool router; /* alone, it routes every address (a pulled server) */
 
 	/*
 	 * Static per-peer source-NAT for embedders whose tun carries a single
@@ -258,21 +259,11 @@ static void peer_update_remote(struct udco_peer *p, const struct sockaddr *src,
 	p->float_pending = true;
 }
 
-static int peer_count(const struct udco *u)
-{
-	int n = 0;
-
-	for (int i = 0; i < UDCO_MAX_PEERS; i++)
-		if (u->peers[i].used)
-			n++;
-	return n;
-}
-
-/* The lone peer, or NULL if there is not exactly one.  A client/pull
- * tunnel has a single upstream peer that routes every destination beyond
- * the directly-registered VPN addresses (pushed subnets, redirect-gateway
- * traffic, other clients behind the server); a multi-peer mesh has no such
- * default router. */
+/* The lone peer, or NULL if there is not exactly one or it is no router.
+ * A client/pull tunnel has a single upstream peer that routes every
+ * destination beyond the directly-registered VPN addresses (pushed
+ * subnets, redirect-gateway traffic, other clients behind the server); a
+ * mesh peer, alone or not, is no such default router. */
 static struct udco_peer *sole_peer(struct udco *u)
 {
 	struct udco_peer *only = NULL;
@@ -284,7 +275,7 @@ static struct udco_peer *sole_peer(struct udco *u)
 			return NULL; /* more than one */
 		only = &u->peers[i];
 	}
-	return only;
+	return only && only->router ? only : NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -841,11 +832,10 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 
 	/* Reverse-path check.  In a multi-peer mesh the inner source must
 	 * belong to the peer it arrived on (anti-spoof): reject a source
-	 * claimed by a different peer, and — with more than one peer —
-	 * reject an unknown source too.  A single upstream peer (client/
-	 * pull) is the router for every source (pushed subnets, the internet
-	 * under redirect-gateway), so any source that is not another peer's
-	 * address is legitimately forwarded by it and is accepted.
+	 * claimed by a different peer, and reject an unknown source too,
+	 * unless the peer is the lone router (client/pull): it routes every
+	 * source (pushed subnets, the internet under redirect-gateway), so
+	 * any source that is not another peer's address is accepted.
 	 */
 	uint8_t ver = plain[0] >> 4;
 	const struct udco_peer *owner = NULL;
@@ -859,7 +849,7 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 	if (dco->mode == LDCO_MODE_MP) {
 		if (owner && owner != p)
 			return -EXDEV; /* source served by a different peer */
-		if (!owner && peer_count(u) > 1)
+		if (!owner && sole_peer(u) != p)
 			return -EXDEV; /* mesh: unroutable source */
 	}
 
@@ -1171,6 +1161,17 @@ int udco_route_del(struct ldco_context *dco, uint32_t peer_id, int family,
 		}
 	}
 	return -ENOENT;
+}
+
+int udco_peer_set_router(struct ldco_context *dco, uint32_t peer_id,
+			 bool router)
+{
+	struct udco_peer *p = peer_by_id(dco->udco, peer_id);
+
+	if (!p)
+		return -ENOENT;
+	p->router = router;
+	return 0;
 }
 
 int udco_peer_set_snat(struct ldco_context *dco, uint32_t peer_id, int family,

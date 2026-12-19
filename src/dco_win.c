@@ -1194,6 +1194,14 @@ int ldco_route_del(ldco_context_t *dco, uint32_t peer_id,
 	return dev_ioctl(dco, OVPN_IOCTL_MP_DEL_IROUTE, &r, sizeof(r));
 }
 
+int ldco_peer_set_router(ldco_context_t *dco, uint32_t peer_id, int router)
+{
+	(void)dco;
+	(void)peer_id;
+	(void)router;
+	return 0; /* userspace backend only */
+}
+
 int ldco_peer_set_snat(ldco_context_t *dco, uint32_t peer_id, int family,
 		       const void *local, const void *peer)
 {

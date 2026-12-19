@@ -165,6 +165,11 @@ int ldco_route_del(ldco_context_t *dco, uint32_t peer_id,
 	return -EINVAL;
 }
 
+int ldco_peer_set_router(ldco_context_t *dco, uint32_t peer_id, int router)
+{
+	return udco_peer_set_router(dco, peer_id, router != 0);
+}
+
 int ldco_peer_set_snat(ldco_context_t *dco, uint32_t peer_id, int family,
 		      const void *local, const void *peer)
 {
