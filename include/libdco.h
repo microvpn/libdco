@@ -226,12 +226,17 @@ typedef struct ldco_context ldco_context_t;
  * call this (before ldco_new()) to make the next userspace ldco_new() use
  * @fd as the tunnel device instead.  This is how an embedder supplies a
  * tun fd whose creation it does not control — most importantly Android's
- * VpnService.establish() (use detachFd() to transfer ownership).
+ * VpnService.establish() (use detachFd() to transfer ownership).  Darwin
+ * creates no tun device: there @fd is a utun device's, opened by a
+ * privileged process, and udco strips and adds the 4-byte address family
+ * ahead of each packet.
  *
  * libdco takes ownership of @fd (closes it in ldco_free()) and sets it
  * non-blocking; the embedder remains responsible for the interface's
  * addresses, routes and MTU (e.g. via VpnService.Builder), as udco only
  * reads and writes packets.  Pass -1 to clear a previously-set fd.
+ * While the packet interface is set (ldco_userspace_set_packet_io()), an
+ * engine takes no tun fd: @fd waits for the next one created without it.
  *
  * Process-global, mirroring the LIBDCO_BACKEND selection: one engine per
  * process.  No effect on the kernel backend.
@@ -289,11 +294,10 @@ struct ldco_packet_io {
  * Userspace backend only, not on Windows.  Call before ldco_new(): every
  * userspace engine created from then on exchanges the tunnel's packets
  * through @io instead of a tun device, takes no tun fd
- * (ldco_userspace_attach_tun_fd() is -EBUSY, or -EOPNOTSUPP on Darwin,
- * which never takes one) and leaves addresses, routes and MTU to the
- * embedder.  Each engine keeps a copy of @io and @user_data, so a later
- * call changes nothing for an engine already up.  NULL goes back to a tun
- * device for the engines created next.
+ * (ldco_userspace_attach_tun_fd() is -EBUSY) and leaves addresses, routes
+ * and MTU to the embedder.  Each engine keeps a copy of @io and
+ * @user_data, so a later call changes nothing for an engine already up.
+ * NULL goes back to a tun device for the engines created next.
  *
  * Process-global, as the tun fd is: one engine per process.  ldco_new()
  * fails with EBUSY while another engine is up on the packet interface.

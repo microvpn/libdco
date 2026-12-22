@@ -31,7 +31,7 @@ consumer.
   by friendly name or GUID. udco runs on Windows too, over the driver's
   packet mode.
 - **Darwin (macOS, iOS)**: udco alone, on a kqueue event loop, with the
-  packet interface as its tunnel.
+  packet interface or an embedder's utun fd as its tunnel.
 - Point-to-point and multi-peer modes, asymmetric peer-ids, UDP and TCP
   transports, IPv4 and IPv6.
 - Event-driven API that plugs into any `poll`/`epoll`/`kqueue` loop, or a
@@ -86,8 +86,11 @@ tun device named after the interface by default, and
 a tun fd the embedder opened instead. On Linux and Darwin,
 `ldco_userspace_set_packet_io()` replaces the tun with callbacks: udco
 hands over each decrypted packet, and the embedder passes the packets to
-send to `ldco_userspace_tx()`, from any thread. Darwin has only the
-callbacks: a NetworkExtension provider gets packets, not a descriptor.
+send to `ldco_userspace_tx()`, from any thread. Darwin creates no tun
+device: a NetworkExtension provider gets packets, not a descriptor, and
+uses the callbacks; a privileged process outside NetworkExtension opens a
+utun device and gives udco its fd, whose 4-byte address-family header
+udco strips and adds.
 
 On Windows the default is ovpn-dco-win, and `LIBDCO_BACKEND=userspace`
 picks udco, once per process. udco runs over a device handle passed to

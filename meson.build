@@ -170,6 +170,14 @@ else
       dependencies        : [dependency('threads')],
       build_by_default    : false)
     test('packet-io', test_packet_io, timeout : 60)
+    if is_darwin
+      test_utun_fd = executable('test-utun-fd',
+        sources             : ['tests/test_utun_fd.c'],
+        include_directories : inc,
+        link_with           : libdco,
+        build_by_default    : false)
+      test('utun-fd', test_utun_fd, timeout : 60)
+    endif
     test_snat = executable('test-snat',
       sources             : ['tests/test_snat.c'],
       include_directories : inc,
