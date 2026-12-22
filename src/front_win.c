@@ -67,6 +67,8 @@ DECL(ldco_context_t *, ldco_new_handle, (void *dev, ldco_mode_t mode, const stru
 DECL(int, ldco_new_key, (ldco_context_t *dco, uint32_t peer_id, int key_id, ldco_key_slot_t slot, ldco_cipher_t cipher, const uint8_t *encrypt_key, size_t encrypt_key_len, const uint8_t *encrypt_nonce_tail, const uint8_t *decrypt_key, size_t decrypt_key_len, const uint8_t *decrypt_nonce_tail))
 DECL(int, ldco_new_peer, (ldco_context_t *dco, uint32_t peer_id, uint32_t tx_id, uint32_t rx_id, ldco_socket_t *sock, const struct sockaddr *local, const struct sockaddr *remote, const struct in_addr *vpn_ipv4, const struct in6_addr *vpn_ipv6))
 DECL(int, ldco_peer_set_router, (ldco_context_t *dco, uint32_t peer_id, int router))
+DECL(int, ldco_set_inner, (ldco_context_t *dco, const struct ldco_inner_ops *ops, void *user))
+DECL(int, ldco_inner_deliver, (ldco_context_t *dco, const uint8_t *pkt, size_t len))
 DECL(int, ldco_peer_set_snat, (ldco_context_t *dco, uint32_t peer_id, int family, const void *local, const void *peer))
 DECL(int, ldco_process_events, (ldco_context_t *dco))
 DECL(int, ldco_route_add, (ldco_context_t *dco, uint32_t peer_id, const struct in_addr *dst4, const struct in6_addr *dst6, int prefixlen))
@@ -209,6 +211,17 @@ int ldco_new_peer(ldco_context_t *dco, uint32_t peer_id, uint32_t tx_id,
 int ldco_peer_set_router(ldco_context_t *dco, uint32_t peer_id, int router)
 {
 	return FWD(ldco_peer_set_router, dco, peer_id, router);
+}
+
+int ldco_set_inner(ldco_context_t *dco, const struct ldco_inner_ops *ops,
+		   void *user)
+{
+	return FWD(ldco_set_inner, dco, ops, user);
+}
+
+int ldco_inner_deliver(ldco_context_t *dco, const uint8_t *pkt, size_t len)
+{
+	return FWD(ldco_inner_deliver, dco, pkt, len);
 }
 
 int ldco_peer_set_snat(ldco_context_t *dco, uint32_t peer_id, int family,

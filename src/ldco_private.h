@@ -354,6 +354,10 @@ int udco_peer_set_router(struct ldco_context *dco, uint32_t peer_id,
 			 bool router);
 int udco_peer_set_snat(struct ldco_context *dco, uint32_t peer_id, int family,
 		       const uint8_t *local, const uint8_t *peer);
+int udco_set_inner(struct ldco_context *dco, const struct ldco_inner_ops *ops,
+		   void *user);
+int udco_inner_deliver(struct ldco_context *dco, const uint8_t *pkt,
+		       size_t len);
 /* Send @pkt from @s as it is: data, on @peer_id's counters, unless NO_PEER */
 int udco_wire_xmit(struct ldco_context *dco, struct ldco_socket *s,
 		   uint32_t peer_id, const uint8_t *pkt, size_t len,

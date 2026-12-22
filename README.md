@@ -155,6 +155,14 @@ port before any authentication. `include/libdco.h` has the rules;
 `examples/` has three filters (XOR, padding, a relay) that
 `tests/test_wire.c` runs.
 
+## Inner filter
+
+On udco, `ldco_set_inner()` puts a filter on the tunnel's packets in the
+clear: before the route lookup on the way out, after the peer checks and
+the source NAT on the way in. It may rewrite or drop them, and write its
+own to the tun with `ldco_inner_deliver()`. uvpn's split DNS redirects
+queries with it.
+
 ## Usage
 
 ```c

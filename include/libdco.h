@@ -781,6 +781,58 @@ struct ldco_wire_host {
 const struct ldco_wire_host *ldco_wire_host(void);
 
 /* ------------------------------------------------------------------ */
+/* Inner filter                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * An inner filter sees the tunnel's IP packets in the clear: tx, each one
+ * the tun or the packet interface hands in, before the route lookup; rx,
+ * each one a peer sent, after its checks and the SNAT, before the tun.  It
+ * may rewrite a packet in place, its length unchanged, or drop it, and
+ * write packets of its own to the tun.  It parses what local apps and
+ * peers send.
+ *
+ * The callbacks run from inside ldco_process_events(), on the thread that
+ * runs the context.  Userspace backend only; one filter per context.
+ */
+
+/** What an inner filter decides for a packet */
+enum ldco_inner_verdict {
+	LDCO_INNER_PASS, /**< go on with it, as the filter left it */
+	LDCO_INNER_DROP, /**< discard it */
+};
+
+/** An inner filter: libdco copies it */
+struct ldco_inner_ops {
+	/** sizeof(struct ldco_inner_ops): another is refused */
+	size_t size;
+	/** Either may be NULL: that direction passes untouched */
+	enum ldco_inner_verdict (*tx)(uint8_t *pkt, size_t len, void *user);
+	enum ldco_inner_verdict (*rx)(uint8_t *pkt, size_t len, void *user);
+};
+
+/**
+ * ldco_set_inner - set the inner filter, replacing any; NULL @ops removes it
+ *
+ * @return  0; -EOPNOTSUPP on a kernel backend; -EINVAL for an ops->size
+ *          other than libdco's
+ */
+int ldco_set_inner(ldco_context_t *dco, const struct ldco_inner_ops *ops,
+		   void *user);
+
+/**
+ * ldco_inner_deliver - write a packet to the tun, past the filter's rx
+ *
+ * From the thread that runs the context.  Outside a pass, the packet
+ * interface hands it over with the next one.
+ *
+ * @return  0; -EOPNOTSUPP on a kernel backend; -EMSGSIZE for an empty or
+ *          oversized packet; -ENODEV with no tun attached; the write's
+ *          error
+ */
+int ldco_inner_deliver(ldco_context_t *dco, const uint8_t *pkt, size_t len);
+
+/* ------------------------------------------------------------------ */
 /* Peer management                                                      */
 /* ------------------------------------------------------------------ */
 
