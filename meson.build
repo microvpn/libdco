@@ -176,6 +176,12 @@ else
       link_with           : libdco,
       build_by_default    : false)
     test('snat', test_snat, timeout : 60)
+    test_inner = executable('test-inner',
+      sources             : ['tests/test_inner.c'],
+      include_directories : inc,
+      link_with           : libdco,
+      build_by_default    : false)
+    test('inner', test_inner, timeout : 60)
     # examples/: built and tested, not installed
     wire_examples = static_library('wire-examples',
       sources             : ['examples/wire_xor.c', 'examples/wire_pad.c',
