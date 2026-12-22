@@ -1194,6 +1194,23 @@ int ldco_route_del(ldco_context_t *dco, uint32_t peer_id,
 	return dev_ioctl(dco, OVPN_IOCTL_MP_DEL_IROUTE, &r, sizeof(r));
 }
 
+int ldco_set_inner(ldco_context_t *dco, const struct ldco_inner_ops *ops,
+		   void *user)
+{
+	(void)dco;
+	(void)ops;
+	(void)user;
+	return -EOPNOTSUPP; /* userspace backend only */
+}
+
+int ldco_inner_deliver(ldco_context_t *dco, const uint8_t *pkt, size_t len)
+{
+	(void)dco;
+	(void)pkt;
+	(void)len;
+	return -EOPNOTSUPP;
+}
+
 int ldco_peer_set_router(ldco_context_t *dco, uint32_t peer_id, int router)
 {
 	(void)dco;

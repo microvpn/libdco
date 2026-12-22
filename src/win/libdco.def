@@ -23,6 +23,8 @@ EXPORTS
 	ldco_new_peer
 	ldco_new_userspace
 	ldco_peer_set_router
+	ldco_set_inner
+	ldco_inner_deliver
 	ldco_peer_set_snat
 	ldco_process_events
 	ldco_route_add

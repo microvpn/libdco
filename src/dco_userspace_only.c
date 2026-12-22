@@ -176,6 +176,17 @@ int ldco_peer_set_snat(ldco_context_t *dco, uint32_t peer_id, int family,
 	return udco_peer_set_snat(dco, peer_id, family, local, peer);
 }
 
+int ldco_set_inner(ldco_context_t *dco, const struct ldco_inner_ops *ops,
+		   void *user)
+{
+	return udco_set_inner(dco, ops, user);
+}
+
+int ldco_inner_deliver(ldco_context_t *dco, const uint8_t *pkt, size_t len)
+{
+	return udco_inner_deliver(dco, pkt, len);
+}
+
 int ldco_backend_new_peer(struct ldco_context *dco, uint32_t peer_id,
 			  uint32_t tx_id, uint32_t rx_id, struct ldco_socket *s,
 			  const struct sockaddr *local,

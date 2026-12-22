@@ -154,6 +154,8 @@ struct udco {
 	struct udp_batch *txb; /* data packets the pass has not sent yet */
 	struct udco_peer peers[UDCO_MAX_PEERS];
 	struct udco_route routes[UDCO_MAX_ROUTES];
+	struct ldco_inner_ops inner; /* zeroed: no filter */
+	void *inner_user;
 };
 
 /* ------------------------------------------------------------------ */
@@ -710,6 +712,9 @@ void udco_tun_tx(struct ldco_context *dco, uint8_t *pkt, size_t len)
 
 	if (len < 1)
 		return;
+	if (u->inner.tx &&
+	    u->inner.tx(pkt, len, u->inner_user) != LDCO_INNER_PASS)
+		return;
 
 	/* Route on the inner destination via the routing table (a peer's own
 	 * VPN address, a pushed subnet, a network behind a mesh peer, or the
@@ -737,6 +742,33 @@ void udco_tun_tx(struct ldco_context *dco, uint8_t *pkt, size_t len)
 		p->stats.vpn_tx_packets++;
 		p->stats.vpn_tx_bytes += len;
 	}
+}
+
+int udco_set_inner(struct ldco_context *dco, const struct ldco_inner_ops *ops,
+		   void *user)
+{
+	struct udco *u = dco->udco;
+
+	if (ops && ops->size != sizeof(*ops))
+		return -EINVAL;
+	if (ops)
+		u->inner = *ops;
+	else
+		memset(&u->inner, 0, sizeof(u->inner));
+	u->inner_user = ops ? user : NULL;
+	return 0;
+}
+
+int udco_inner_deliver(struct ldco_context *dco, const uint8_t *pkt,
+		       size_t len)
+{
+	struct udco *u = dco->udco;
+
+	if (len < 1 || len > UDCO_MAX_PKT)
+		return -EMSGSIZE;
+	if (!udco_os_tun_up(u->os))
+		return -ENODEV;
+	return udco_os_tun_write(u->os, pkt, len);
 }
 
 /* ------------------------------------------------------------------ */
@@ -857,6 +889,10 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 		return -ENODEV; /* no tun attached (yet) */
 
 	snat_rx(p, plain, plen);
+
+	if (u->inner.rx &&
+	    u->inner.rx(plain, plen, u->inner_user) != LDCO_INNER_PASS)
+		return 0;
 
 	int ret = udco_os_tun_write(u->os, plain, plen);
 

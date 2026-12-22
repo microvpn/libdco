@@ -1393,6 +1393,21 @@ int ldco_peer_set_snat(ldco_context_t *dco, uint32_t peer_id, int family,
 	return udco_peer_set_snat(dco, peer_id, family, local, peer);
 }
 
+int ldco_set_inner(ldco_context_t *dco, const struct ldco_inner_ops *ops,
+		   void *user)
+{
+	if (!dco->udco)
+		return -EOPNOTSUPP;
+	return udco_set_inner(dco, ops, user);
+}
+
+int ldco_inner_deliver(ldco_context_t *dco, const uint8_t *pkt, size_t len)
+{
+	if (!dco->udco)
+		return -EOPNOTSUPP;
+	return udco_inner_deliver(dco, pkt, len);
+}
+
 /* ------------------------------------------------------------------ */
 /* Introspection                                                        */
 /* ------------------------------------------------------------------ */
