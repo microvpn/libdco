@@ -27,6 +27,7 @@
 #include <time.h>
 
 #include "libdco.h"
+#include "workers.h"
 
 static int failures;
 
@@ -304,6 +305,7 @@ static void test_last_fragment(void)
 
 int main(void)
 {
+	test_workers();
 	setenv("LIBDCO_BACKEND", "userspace", 1);
 
 	struct {

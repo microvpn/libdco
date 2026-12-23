@@ -54,10 +54,10 @@ the build compiles. It needs cppcheck 2.19 or later; CI runs it with 2.19
 
 Platforms without libnl or the kernel module can build udco alone:
 `meson setup build -Duserspace_only=true`. Without meson (Android), compile
-`src/udco.c`, `src/udco_udp.c`, `src/udco_pktio.c`, `src/udco_udp_linux.c`,
-`src/udco_linux.c`, `src/socket.c`, `src/socket_linux.c` and
-`src/dco_userspace_only.c` with `-DLIBDCO_USERSPACE_ONLY`, and link with
-threads.
+`src/udco.c`, `src/udco_pool.c`, `src/udco_udp.c`, `src/udco_pktio.c`,
+`src/udco_udp_linux.c`, `src/udco_linux.c`, `src/socket.c`,
+`src/socket_linux.c`, `src/wire.c` and `src/dco_userspace_only.c` with
+`-DLIBDCO_USERSPACE_ONLY`, and link with threads.
 
 On Darwin the meson build is always userspace-only, with the `_darwin.c`
 halves of socket.c, udco.c and udco_udp.c in place of the `_linux.c` ones.
@@ -138,6 +138,23 @@ callback; the application then deletes its peer and closes the socket.
 
 udco currently supports AES-GCM keys and up to 32 peers per interface.
 
+### Crypto workers
+
+By default udco starts no thread: the thread that calls
+`ldco_process_events()` reads, encrypts, sends, decrypts and writes every
+packet. `ldco_userspace_set_workers(n)`, called before `ldco_new()`, gives
+the contexts created next `n` crypto workers (at most 64), plus a thread that
+reads the tun and one that waits for sockets that are full.
+
+They pay off where crypto on one CPU is the limit: with many busy peers, or on
+a CPU without AES instructions. A single busy peer on a CPU that has them gains
+less, and nothing past 2 workers. A packet costs more CPU time with workers
+than without, and can wait longer under load, so measure first. A peer's
+packets stay in order, and the API keeps its contract: calls from one thread,
+and callbacks only from `ldco_process_events()`. A `fork()`ed child has no
+workers and gets errors; `include/libdco.h` has the rule. Windows has no
+workers.
+
 ## Wire filters
 
 On udco, `ldco_socket_set_wire()` puts a filter on an owned socket: code
@@ -213,6 +230,13 @@ transport sockets (`tests/test_sockets.c`), the packet interface
 ends are in one process) and the static source NAT (`tests/test_snat.c`,
 over the same loop) on the userspace backend without a tun device, so they
 need no privileges. CI runs them on macOS too.
+
+`tests/test_load.c` runs several tunnels at once in one process, with
+rekeys, peers deleted and added, and the engine freed under load, and
+`tests/test_workers.c` checks what the API promises then; both run with 0, 1
+and 4 crypto workers. `tests/test_udco_pool.c` covers the workers' bounds and
+full sockets. `LDCO_TEST_WORKERS=<n>` in the environment runs the other tests
+with `n` crypto workers; CI does so under ThreadSanitizer.
 
 On Windows, `tests/test_udco_tun.c` runs udco's packet-mode I/O against a
 scripted device, and `tests/test_win.c` runs against the installed ovpn-dco-win

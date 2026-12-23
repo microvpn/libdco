@@ -41,6 +41,7 @@ EXPORTS
 	ldco_userspace_attach_tun_fd
 	ldco_userspace_defer_tun
 	ldco_userspace_set_tun_fd
+	ldco_userspace_set_workers
 	ldco_wire_deliver
 	ldco_wire_host
 	ldco_wire_send

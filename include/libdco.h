@@ -261,6 +261,58 @@ void ldco_userspace_defer_tun(void);
  */
 int ldco_userspace_attach_tun_fd(int fd);
 
+/**
+ * ldco_userspace_set_workers - have threads do the userspace data plane
+ *
+ * Userspace backend only.  Contexts created from now on run @n crypto
+ * workers each, 0 to 64.  The default, 0, starts no thread: the thread that
+ * calls ldco_process_events() reads, encrypts, sends, decrypts and writes
+ * every packet.
+ *
+ * Workers help where one CPU is the limit: with many busy peers, or on a CPU
+ * without AES instructions.  A single busy peer on a CPU that has them gains
+ * less, and nothing past 2 workers.  A packet costs more CPU time with
+ * workers than without, and can wait longer under load.  Two threads more
+ * come with them, a reader for the tun and a sender for sockets that are
+ * full, so leave them CPUs.
+ *
+ * The rest of the API stays as it is: calls come from one thread, and every
+ * callback runs on it, from inside ldco_process_events().  A peer's packets
+ * still leave and arrive in order; those of different peers may pass each
+ * other.  Peer statistics count a packet once it is sent or delivered, so
+ * those still queued are missing from them.
+ *
+ * Calls that change what queued packets depend on wait for them.  A change to
+ * the peers, routes, router or source NAT waits until the packets received
+ * before are decrypted and checked, which takes as long as the workers need
+ * for what is queued.  ldco_del_peer(), ldco_del_key(), ldco_new_key() on a
+ * slot in use, and ldco_free() also have the packets queued before sent.  If
+ * the socket is full they wait for it, for up to a second and not again right
+ * after, and then drop the rest; ldco_free() has a second of its own, and an
+ * expired peer's packets are dropped at once.  They never run a wire filter:
+ * what is queued for its tx then is dropped.
+ *
+ * A peer whose socket stays full does not hold up those on other sockets for
+ * longer than some 20 ms.  After that it keeps its last 128 packets, and drops
+ * others.  ldco_process_events() does not wait for a full socket, with two
+ * exceptions, as without workers: a peer with a wire filter, and
+ * ldco_socket_send() or a filter's own packets.
+ *
+ * fork(): a child has no workers.  There the calls that would need them fail
+ * with -ECHILD (those that open a socket return NULL with errno ECHILD):
+ * ldco_process_events(), ldco_userspace_tx(), ldco_userspace_attach_tun_fd(),
+ * those on peers, keys and routes, and those that open, close, filter or send
+ * on a socket.  ldco_free() closes the child's descriptors, wipes its peers'
+ * keys and leaks the memory, with the packets in it.  Fork before ldco_new()
+ * to use libdco in a child.  Without workers nothing of this applies.
+ *
+ * @n  workers.  Not on Windows, where only 0 is accepted
+ *
+ * @return  0 on success, -EINVAL when @n is out of range, -EOPNOTSUPP where
+ *          there are no workers
+ */
+int ldco_userspace_set_workers(int n);
+
 #ifndef _WIN32
 /**
  * struct ldco_packet_io - the tunnel as callbacks instead of a tun fd

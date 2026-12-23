@@ -78,6 +78,8 @@ static int sock_open(const struct ldco_context *dco,
 		return -EINVAL;
 	if (!dco->udco)
 		return -EOPNOTSUPP;
+	if (udco_usable(dco) < 0)
+		return -ECHILD;
 	return s->kind == LDCO_SOCK_TCP_LISTEN ? -EINVAL : 0;
 }
 
@@ -86,9 +88,12 @@ enum ldco_wire_verdict wire_tx(struct ldco_socket *s, struct ldco_wire_pkt *p,
 {
 	struct ldco_context *dco = s->dco;
 	enum ldco_wire_verdict v;
+	bool nested = dco->in_wire_tx;
 
 	dco->wire_depth++;
+	dco->in_wire_tx = true;
 	v = s->wire.tx(p, s->wire_user);
+	dco->in_wire_tx = nested;
 	dco->wire_depth--;
 	if (v == LDCO_WIRE_STOLEN)
 		return v;
@@ -250,6 +255,8 @@ int ldco_socket_set_wire(ldco_context_t *dco, ldco_socket_t *s,
 		return -EINVAL;
 	if (!dco->udco)
 		return -EOPNOTSUPP;
+	if (udco_usable(dco) < 0)
+		return -ECHILD;
 	if (s->carried || s->dead)
 		return -EBUSY;
 	if (!ops) {

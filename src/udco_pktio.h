@@ -18,10 +18,11 @@ bool pktio_wanted(void);
 /*
  * An engine is up on the packet interface, with the callbacks set now:
  * ldco_userspace_tx() takes packets from now on and calls @wake(@arg), from
- * any thread, when its queue stops being empty.  0, -EBUSY if another
- * engine is up on it, or another negative errno
+ * any thread, when its queue stops being empty.  With crypto @workers it
+ * refuses them in a fork()ed child.  0, -EBUSY if another engine is up on it,
+ * or another negative errno
  */
-int pktio_open(void (*wake)(void *arg), void *arg);
+int pktio_open(void (*wake)(void *arg), void *arg, bool workers);
 /* The engine goes: no packet is taken, nor @wake called, past this */
 void pktio_close(void);
 /* A decrypted packet for the embedder */

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 # Build both Linux backends, run the tests and run cppcheck over what the
-# build compiles.  What cppcheck reports depends on its version, so the
-# distribution is a fixed one: Ubuntu 26.04 has cppcheck 2.19, and kernel
-# headers recent enough for linux/ovpn.h.
+# build compiles; and run the tests of the userspace backend, whose crypto
+# workers are threads, under ThreadSanitizer.  What cppcheck reports depends
+# on its version, so the distribution is a fixed one: Ubuntu 26.04 has
+# cppcheck 2.19, and kernel headers recent enough for linux/ovpn.h.
 name: Linux
 
 # a pull request's commits build once, as the pull request
@@ -44,3 +45,31 @@ jobs:
           cppcheck --version
           meson compile -C build cppcheck
           meson compile -C build-userspace cppcheck
+
+  tsan:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      # ThreadSanitizer turns address randomization off, which Docker's
+      # default profile refuses
+      options: --security-opt seccomp=unconfined
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            clang libclang-rt-dev libc6-dev meson ninja-build \
+            pkg-config libssl-dev
+      - name: Configure
+        run: |
+          CC=clang meson setup build --werror -Duserspace_only=true \
+            -Db_sanitize=thread -Db_lundef=false
+      - name: Build
+        run: meson compile -C build
+      - name: Test without crypto workers
+        run: meson test -C build --print-errorlogs
+      - name: Test with crypto workers
+        env:
+          LDCO_TEST_WORKERS: 4
+        run: meson test -C build --print-errorlogs

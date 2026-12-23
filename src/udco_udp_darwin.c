@@ -37,3 +37,14 @@ size_t udp_gro_seg(const struct msghdr *m, size_t n)
 	(void)m;
 	return n;
 }
+
+int udp_send_iov(int fd, int family, const struct sockaddr *dst,
+		 socklen_t dstlen, struct iovec *iov, int n)
+{
+	struct sockaddr_in6 m6;
+
+	(void)n;
+	dst = os_dst(family, dst, &dstlen, &m6);
+	return sendto(fd, iov->iov_base, iov->iov_len, MSG_DONTWAIT, dst,
+		      dstlen) < 0 ? -errno : 1;
+}

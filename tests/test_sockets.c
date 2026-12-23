@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "libdco.h"
+#include "workers.h"
 
 static int failures;
 
@@ -1085,6 +1086,7 @@ out:
 
 int main(void)
 {
+	test_workers();
 	/* the userspace backend without a tun device: no privileges needed */
 	setenv("LIBDCO_BACKEND", "userspace", 1);
 	ldco_userspace_defer_tun();

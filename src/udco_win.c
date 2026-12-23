@@ -42,6 +42,14 @@ int ldco_userspace_attach_tun_fd(int fd)
 	return -EOPNOTSUPP;
 }
 
+/* Nor crypto workers */
+int ldco_userspace_set_workers(int n)
+{
+	if (n < 0 || n > 64)
+		return -EINVAL;
+	return n ? -EOPNOTSUPP : 0;
+}
+
 static VOID CALLBACK timer_cb(PTP_CALLBACK_INSTANCE inst, PVOID ctx,
 			      PTP_TIMER timer)
 {
@@ -105,6 +113,12 @@ int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 	return pkt_write(o->pkt, pkt, len);
 }
 
+bool udco_os_tun_sync(const struct udco_os *o)
+{
+	(void)o;
+	return false;
+}
+
 void udco_os_flush(const struct udco_os *o)
 {
 	if (o->pkt)
@@ -144,6 +158,7 @@ int udco_process_events(struct ldco_context *dco)
 	while (burst++ < UDCO_TX_BURST && o->pkt &&
 	       (len = pkt_read(o->pkt, pkt, sizeof(pkt))) > 0)
 		udco_tun_tx(dco, pkt, len);
+	udco_tun_tx_end(dco);
 	/* a burst left more: come back */
 	if (burst > UDCO_TX_BURST)
 		SetEvent(dco->ev);

@@ -88,6 +88,7 @@ DECL(ldco_socket_t *, ldco_udp_open, (ldco_context_t *dco, uint16_t port, int bu
 DECL(int, ldco_userspace_attach_tun_fd, (int fd))
 DECL(void, ldco_userspace_defer_tun, (void))
 DECL(void, ldco_userspace_set_tun_fd, (int fd))
+DECL(int, ldco_userspace_set_workers, (int n))
 /* clang-format on */
 
 int ldco_del_key(ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot)
@@ -295,6 +296,11 @@ int ldco_userspace_attach_tun_fd(int fd)
 void ldco_userspace_defer_tun(void)
 {
 	FWD0(ldco_userspace_defer_tun);
+}
+
+int ldco_userspace_set_workers(int n)
+{
+	return FWD(ldco_userspace_set_workers, n);
 }
 
 void ldco_userspace_set_tun_fd(int fd)

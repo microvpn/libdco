@@ -45,11 +45,43 @@ int udco_os_tun_write(struct udco_os *os, const uint8_t *pkt, size_t len);
 void udco_os_flush(const struct udco_os *os);
 /* Fire the timer once, @ms (at least 1) from now, instead of when it was */
 void udco_os_arm(struct udco_os *os, int64_t ms);
+/* Whether tun writes are the packet interface's callback, which belongs to
+ * the caller's thread
+ */
+bool udco_os_tun_sync(const struct udco_os *os);
+#ifndef _WIN32
+/* For the crypto workers (udco_pool.c) */
+/* Sleep until the tun has packets: true.  False once woken, and after 100 ms
+ * on a tun that is broken or, without @tun, not looked at
+ */
+bool udco_os_tun_wait(struct udco_os *os, bool tun);
+/* The next packet off the tun into @buf: its length, or 0 if none waits */
+size_t udco_os_tun_read(struct udco_os *os, uint8_t *buf, size_t cap);
+/* Wake udco_os_tun_wait() */
+void udco_os_tun_wake(const struct udco_os *os);
+/* Have the caller's thread call udco_hand_back() */
+void udco_os_kick(const struct udco_os *os);
+/* Name the calling thread, in at most 15 characters */
+void udco_os_thread_name(const char *name);
+#endif
 
 /* udco.c, for the platform half */
 struct udco_os *udco_os_of(const struct ldco_context *dco);
-/* One packet off the tun: route, encrypt, send */
-void udco_tun_tx(struct ldco_context *dco, uint8_t *pkt, size_t len);
+/* One packet off the tun: route, encrypt, send, the last two at the latest
+ * at the udco_tun_tx_end() that ends a burst
+ */
+void udco_tun_tx(struct ldco_context *dco, const uint8_t *pkt, size_t len);
+void udco_tun_tx_end(struct ldco_context *dco);
+/* Whether crypto workers run: they read the tun */
+bool udco_threaded(const struct ldco_context *dco);
+#ifndef _WIN32
+/* Take what the crypto workers left for the caller's thread */
+void udco_hand_back(struct ldco_context *dco);
+/* Whether there is room for more packets.  If not, the caller's thread is
+ * kicked once there is
+ */
+bool udco_tx_room(struct ldco_context *dco);
+#endif
 /* Once a second: keepalives and peer expiry */
 void udco_timer_tick(struct ldco_context *dco);
 /* The timer fired (@fired), or maybe: run what is due and re-arm it */

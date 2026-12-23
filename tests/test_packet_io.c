@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "libdco.h"
+#include "workers.h"
 
 static int failures;
 
@@ -78,7 +79,7 @@ static void on_rx(const uint8_t *pkt, size_t len, void *user_data)
 	make_pkt(want, st->next_seq++);
 	if (len != PKT_LEN || memcmp(pkt, want, PKT_LEN) != 0)
 		st->nbad++;
-	st->nrx++;
+	__atomic_add_fetch(&st->nrx, 1, __ATOMIC_RELEASE); /* sender() */
 }
 
 static void on_rx_done(void *user_data)
@@ -147,7 +148,8 @@ static void local_addr(const ldco_socket_t *s, struct sockaddr_storage *ss)
 }
 
 /* A context with the tunnel described at the top, over the packet interface */
-static ldco_context_t *new_tunnel(struct state *st)
+static ldco_context_t *new_tunnel_io(struct state *st,
+				     const struct ldco_packet_io *io)
 {
 	static const uint8_t key_a[32] = { 0xa1, 2, 3, 4, 5, 6, 7, 8 };
 	static const uint8_t key_b[32] = { 0xb1, 2, 3, 4, 5, 6, 7, 8 };
@@ -160,7 +162,7 @@ static ldco_context_t *new_tunnel(struct state *st)
 	ldco_socket_t *a, *b;
 
 	memset(st, 0, sizeof(*st));
-	ldco_userspace_set_packet_io(&PACKET_IO, st);
+	ldco_userspace_set_packet_io(io, st);
 	st->dco = ldco_new("ldcotest0", LDCO_MODE_MP, &cbs, st);
 	if (!st->dco) {
 		fprintf(stderr, "ldco_new: %s\n", strerror(errno));
@@ -191,6 +193,11 @@ static ldco_context_t *new_tunnel(struct state *st)
 		exit(1);
 	}
 	return st->dco;
+}
+
+static ldco_context_t *new_tunnel(struct state *st)
+{
+	return new_tunnel_io(st, &PACKET_IO);
 }
 
 /* Packets handed in come back out, whole and in order, and each event pass
@@ -279,21 +286,30 @@ static void test_full_queue(void)
 
 #define THREAD_PKTS 2000
 
+/* cppcheck-suppress constParameterCallback ; a thread */
 static void *sender(void *arg)
 {
+	const int *nrx = arg;
+	int idle = 0;
 	uint8_t pkt[PKT_LEN];
 
-	(void)arg;
 	for (uint32_t seq = 0; seq < THREAD_PKTS;) {
 		int ret;
 
+		/* no more under way than a socket's default buffer holds,
+		 * however late the engine's thread runs
+		 */
+		if ((int)seq - __atomic_load_n(nrx, __ATOMIC_ACQUIRE) >= 32) {
+			if (++idle > 100000)
+				/* cppcheck-suppress intToPointerCast */
+				return (void *)1; /* one was lost */
+			usleep(100);
+			continue;
+		}
 		make_pkt(pkt, seq);
 		ret = ldco_userspace_tx(pkt, sizeof(pkt));
 		if (ret == 0) {
 			seq++;
-			/* keep under what a loopback socket buffers */
-			if (seq % 16 == 0)
-				usleep(1000);
 		} else if (ret == -EAGAIN) {
 			usleep(1000);
 		} else {
@@ -313,7 +329,7 @@ static void test_threaded(void)
 	/* cppcheck-suppress intToPointerCast */
 	void *res = (void *)1;
 
-	if (pthread_create(&thr, NULL, sender, NULL) != 0) {
+	if (pthread_create(&thr, NULL, sender, &st.nrx) != 0) {
 		perror("pthread_create");
 		exit(1);
 	}
@@ -381,6 +397,41 @@ static void test_second_engine(void)
 	CHECK(st.nrx == 4);
 	CHECK(st.nbad == 0);
 	CHECK(st2.nrx == 0);
+	ldco_free(dco);
+}
+
+static ldco_context_t *del_dco;
+static int del_rx, del_ret;
+
+static void on_rx_del(const uint8_t *pkt, size_t len, void *user_data)
+{
+	(void)pkt;
+	(void)len;
+	(void)user_data;
+	if (del_rx++ == 0)
+		del_ret = ldco_del_peer(del_dco, 2);
+}
+
+/* The rx callback may delete the peer whose packets it gets, in the middle
+ * of a pass that has more of them than one batch holds. */
+static void test_delete_in_rx(void)
+{
+	static const struct ldco_packet_io io = { .rx = on_rx_del };
+	struct state st;
+	ldco_context_t *dco;
+	uint8_t pkt[PKT_LEN];
+
+	del_rx = 0;
+	del_ret = 1;
+	dco = del_dco = new_tunnel_io(&st, &io);
+	for (uint32_t seq = 0; seq < 100; seq++) {
+		make_pkt(pkt, seq);
+		CHECK(ldco_userspace_tx(pkt, sizeof(pkt)) == 0);
+	}
+	pump_until(&st, &del_rx, 1, 2000);
+	pump_until(&st, &st.nrx, 1, 100); /* the rest is dropped */
+	CHECK(del_ret == 0);
+	CHECK(ldco_del_peer(dco, 2) == -ENOENT);
 	ldco_free(dco);
 }
 
@@ -468,6 +519,7 @@ static void test_lone_router(void)
 
 int main(void)
 {
+	test_workers();
 	setenv("LIBDCO_BACKEND", "userspace", 1);
 
 	struct {
@@ -480,6 +532,7 @@ int main(void)
 		{ "threaded", test_threaded },
 		{ "reset_live", test_reset_live },
 		{ "second_engine", test_second_engine },
+		{ "delete_in_rx", test_delete_in_rx },
 		{ "cleared", test_cleared },
 		{ "lone_router", test_lone_router },
 	};

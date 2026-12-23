@@ -14,7 +14,7 @@
  * (socket_linux.c), through one event on Windows (socket_win.c).
  * ldco_process_events() runs one pass over what they report: backend
  * events go to the backend; a readable UDP socket is drained
- * through udco_rx_socket(), which decrypts data packets itself (userspace
+ * through udco_rx_socket(), which has data packets decrypted (userspace
  * backend) and hands control packets to the consumer's control_rx
  * callback; a listener accepts; a TCP connection finishes its connect,
  * flushes its send queue and reads its stream.
@@ -135,6 +135,10 @@ void ldco_sock_peer_gone(struct ldco_context *dco, uint32_t peer_id)
 /* A free slot of the socket table, or NULL with errno EMFILE */
 static struct ldco_socket *sock_alloc(struct ldco_context *dco)
 {
+	if (udco_usable(dco) < 0) {
+		errno = ECHILD;
+		return NULL;
+	}
 	for (int i = 0; i < LDCO_MAX_SOCKETS; i++)
 		if (!dco->socks[i].used)
 			return &dco->socks[i];
@@ -369,7 +373,9 @@ void ldco_sock_dispatch(struct ldco_socket *s, const uint8_t *pkt, size_t len,
 			udco_rx(dco, s->fd, pkt, len, src, srclen);
 	} else if (!s->closing && dco->cbs.control_rx) {
 		/* closing: by an earlier callback in this batch */
-		dco->cbs.control_rx(s, pkt, len, src, srclen, dco->user_data);
+		if (!dco->udco || udco_ctl_settle(dco, s, src))
+			dco->cbs.control_rx(s, pkt, len, src, srclen,
+					    dco->user_data);
 	}
 	dco->wire_depth--;
 	wire_drain(dco);
@@ -552,6 +558,11 @@ static void tcp_report_dead(struct ldco_context *dco)
 				continue;
 			s->dead_reported = true;
 			again = true;
+			if (dco->udco)
+				udco_sock_settle(dco, s); /* its data first */
+			/* a callback for that may have closed it */
+			if (s->closing)
+				continue;
 			if (dco->cbs.socket_closed)
 				dco->cbs.socket_closed(s, s->dead_err,
 						       dco->user_data);
@@ -576,6 +587,9 @@ int ldco_events_run(struct ldco_context *dco,
 	 */
 	if (dco->in_events)
 		return -EBUSY;
+	ret = udco_usable(dco);
+	if (ret < 0)
+		return ret;
 
 	n = ev_poll(dco, evs, &backend);
 	if (n < 0)
@@ -612,6 +626,8 @@ int ldco_events_run(struct ldco_context *dco,
 	}
 	wire_drain(dco); /* deliveries made outside rx */
 	tcp_flush_deferred(dco);
+	if (dco->udco)
+		udco_rx_flush(dco); /* before a callback deletes their peers */
 	tcp_report_dead(dco);
 	if (dco->udco)
 		udco_flush(dco);
@@ -631,7 +647,9 @@ int ldco_events_run(struct ldco_context *dco,
  * A @type socket bound to @port on all addresses: dual-stack IPv6, or IPv4
  * where IPv6 is unavailable.  Returns the fd and sets *family, or -errno.
  * UDP stays blocking, so a full send buffer holds udco's sendto() back
- * (not on Windows, where WSAEventSelect makes every socket non-blocking).
+ * (not on Windows, where WSAEventSelect makes every socket non-blocking,
+ * nor for the data packets of udco's crypto workers, whose sender thread
+ * waits for room).
  */
 static int sock_bind(int type, uint16_t port, int *family)
 {
@@ -765,7 +783,7 @@ static int sock_check(const struct ldco_context *dco,
 {
 	if (!s || !s->used || s->closing)
 		return -EBADF;
-	return s->dco == dco ? 0 : -EINVAL;
+	return s->dco == dco ? udco_usable(dco) : -EINVAL;
 }
 
 int ldco_socket_close(ldco_context_t *dco, ldco_socket_t *s)

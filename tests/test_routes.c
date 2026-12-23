@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 
 #include "libdco.h"
+#include "workers.h"
 
 #define MAX_ROUTES 256 /* the userspace backend's table */
 
@@ -158,6 +159,7 @@ static void test_slot_reuse(void)
 
 int main(void)
 {
+	test_workers();
 	/* the userspace backend without a tun device: no privileges needed */
 	setenv("LIBDCO_BACKEND", "userspace", 1);
 	ldco_userspace_defer_tun();

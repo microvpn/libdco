@@ -30,6 +30,7 @@
 
 #include "libdco.h"
 #include "wire_examples.h"
+#include "workers.h"
 
 static int failures;
 
@@ -1000,7 +1001,9 @@ static void test_addr_len(void)
 	raw = raw_socket(&order_to);
 	add_peers(a, b, false);
 	send_data(1);
-	pump(NULL, 0, 100);
+	for (int i = 0; i < 100 && recv(raw, seen, 1, MSG_PEEK) < 0; i++)
+		pump(NULL, 0, 20);
+	pump(NULL, 0, 20);
 	CHECK(recv(raw, seen, sizeof(seen), MSG_DONTWAIT) == 4 &&
 	      seen[0] == 0xdd);
 	CHECK(recv(raw, seen, sizeof(seen), MSG_DONTWAIT) > 4);
@@ -1246,6 +1249,7 @@ static void test_examples(void)
 
 int main(void)
 {
+	test_workers();
 	test_xor_both();
 	test_xor_one_end();
 	test_set_wire();

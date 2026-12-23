@@ -13,6 +13,7 @@
  */
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <sys/types.h>
 #include <sys/event.h>
@@ -25,6 +26,7 @@
 /* The kevents in udco's kqueue, by ident and user data alike */
 #define EV_TIMER 1
 #define EV_PKTIO 2
+#define EV_BACK 3 /* udco_hand_back() has work */
 
 struct udco_os {
 	int kq;
@@ -73,7 +75,6 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 	struct udco_os *o = calloc(1, sizeof(*o));
 	int err;
 
-	(void)dco;
 	if (!o)
 		return -ENOMEM;
 	o->kq = kqueue();
@@ -85,11 +86,14 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 		err = -errno;
 		goto err;
 	}
+	err = kev_change(o->kq, EV_BACK, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0);
+	if (err < 0)
+		goto err;
 	if (pktio_wanted()) {
 		err = kev_change(o->kq, EV_PKTIO, EVFILT_USER,
 				 EV_ADD | EV_CLEAR, 0, 0);
 		if (err == 0)
-			err = pktio_open(pktio_wake, o);
+			err = pktio_open(pktio_wake, o, udco_threaded(dco));
 		if (err < 0)
 			goto err;
 		o->pktio = true;
@@ -126,6 +130,43 @@ int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 	return 0;
 }
 
+/* no tun: the crypto workers need no reader thread */
+bool udco_os_tun_sync(const struct udco_os *o)
+{
+	(void)o;
+	return true;
+}
+
+bool udco_os_tun_wait(struct udco_os *o, bool tun)
+{
+	(void)o;
+	(void)tun;
+	return false;
+}
+
+size_t udco_os_tun_read(struct udco_os *o, uint8_t *buf, size_t cap)
+{
+	(void)o;
+	(void)buf;
+	(void)cap;
+	return 0;
+}
+
+void udco_os_tun_wake(const struct udco_os *o)
+{
+	(void)o;
+}
+
+void udco_os_kick(const struct udco_os *o)
+{
+	kev_change(o->kq, EV_BACK, EVFILT_USER, 0, NOTE_TRIGGER, 0);
+}
+
+void udco_os_thread_name(const char *name)
+{
+	pthread_setname_np(name);
+}
+
 void udco_os_flush(const struct udco_os *o)
 {
 	if (o->pktio)
@@ -158,6 +199,11 @@ int udco_process_events(struct ldco_context *dco)
 				udco_timers(dco, true);
 			else if (evs[e].ident == EV_PKTIO)
 				pktio_drain(dco);
+			else if (evs[e].ident == EV_BACK) {
+				udco_hand_back(dco);
+				if (o->pktio)
+					pktio_drain(dco);
+			}
 		}
 		if (n < 4)
 			break;

@@ -1394,6 +1394,13 @@ int ldco_userspace_attach_tun_fd(int fd)
 	return -EOPNOTSUPP;
 }
 
+int ldco_userspace_set_workers(int n)
+{
+	if (n < 0 || n > 64)
+		return -EINVAL;
+	return n ? -EOPNOTSUPP : 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Introspection                                                        */
 /* ------------------------------------------------------------------ */

@@ -6,7 +6,9 @@
  * The tun and the timer sit in udco's own epoll set, which udco_get_fd()
  * hands to socket.c's event loop as the backend's fd.  With the packet
  * interface (udco_pktio.c) there is no tun: an eventfd in the set tells of
- * packets the embedder queued.
+ * packets the embedder queued.  With crypto workers their reader thread
+ * waits on the tun instead, and an eventfd in the set tells of what they
+ * left for the event loop.
  *
  * Copyright (C) 2026 Clavenza Srl
  * Author: Antonio Quartulli <antonio@clavenza.it>
@@ -15,6 +17,8 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,15 +28,18 @@
 #include <sys/ioctl.h>
 #include <sys/timerfd.h>
 
-#include "udco_os.h"
+#include "udco_int.h"
 #include "udco_pktio.h"
 #include "udco_udp.h"
 
 struct udco_os {
-	int tun_fd;
+	int tun_fd; /* the crypto workers read it too: at_load() */
 	int epoll_fd;
 	int timer_fd;
 	int pktio_fd; /* eventfd: the packet interface has packets queued */
+	/* with crypto workers only */
+	int back_fd; /* eventfd: udco_hand_back() has work */
+	int wake_fd; /* eventfd, not in the set: for udco_os_tun_wait() */
 };
 
 /*
@@ -75,6 +82,8 @@ int ldco_userspace_attach_tun_fd(int fd)
 
 	struct udco_os *o = udco_os_of(g_engine);
 
+	if (udco_usable(g_engine) < 0)
+		return -ECHILD;
 	if (o->pktio_fd >= 0)
 		return -EBUSY; /* the packet interface takes the tun's place */
 
@@ -82,6 +91,23 @@ int ldco_userspace_attach_tun_fd(int fd)
 
 	if (fl >= 0)
 		fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+
+	if (udco_threaded(g_engine)) {
+		if (o->tun_fd == fd)
+			return 0;
+		if (o->tun_fd >= 0) {
+			/* the workers go on with the same number, now for the
+			 * new tun: they may be using it at this moment
+			 */
+			if (dup3(fd, o->tun_fd, O_CLOEXEC) < 0)
+				return -errno;
+			close(fd);
+		} else {
+			at_store(&o->tun_fd, fd);
+		}
+		udco_os_tun_wake(o);
+		return 0;
+	}
 
 	if (o->tun_fd >= 0) {
 		epoll_ctl(o->epoll_fd, EPOLL_CTL_DEL, o->tun_fd, NULL);
@@ -134,14 +160,43 @@ static int tun_open(const char *ifname)
 	return fd;
 }
 
-static void pktio_wake(void *arg)
+static void event_set(int fd)
 {
-	struct udco_os *o = arg;
 	uint64_t one = 1;
 
-	if (write(o->pktio_fd, &one, sizeof(one)) < 0) {
+	if (write(fd, &one, sizeof(one)) < 0) {
 		/* the counter is saturated: a wake-up is pending */
 	}
+}
+
+static bool event_take(int fd)
+{
+	uint64_t count;
+
+	return read(fd, &count, sizeof(count)) > 0;
+}
+
+/* cppcheck-suppress constParameterCallback ; pktio_open()'s signature */
+static void pktio_wake(void *arg)
+{
+	const struct udco_os *o = arg;
+
+	event_set(o->pktio_fd);
+}
+
+void udco_os_tun_wake(const struct udco_os *o)
+{
+	event_set(o->wake_fd);
+}
+
+void udco_os_kick(const struct udco_os *o)
+{
+	event_set(o->back_fd);
+}
+
+void udco_os_thread_name(const char *name)
+{
+	pthread_setname_np(pthread_self(), name);
 }
 
 int udco_os_init(struct ldco_context *dco, struct udco_os **os)
@@ -152,6 +207,7 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 	if (!o)
 		return -ENOMEM;
 	o->tun_fd = o->epoll_fd = o->timer_fd = o->pktio_fd = -1;
+	o->back_fd = o->wake_fd = -1;
 
 	if (pktio_wanted()) {
 		/* the embedder moves the packets: no tun at all */
@@ -195,7 +251,15 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 
 	struct epoll_event ev = { .events = EPOLLIN };
 
-	if (o->tun_fd >= 0) {
+	if (udco_threaded(dco)) {
+		o->wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		o->back_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		if (o->wake_fd < 0 || o->back_fd < 0)
+			goto err;
+		ev.data.fd = o->back_fd;
+		if (epoll_ctl(o->epoll_fd, EPOLL_CTL_ADD, o->back_fd, &ev) < 0)
+			goto err;
+	} else if (o->tun_fd >= 0) {
 		ev.data.fd = o->tun_fd;
 		if (epoll_ctl(o->epoll_fd, EPOLL_CTL_ADD, o->tun_fd, &ev) < 0)
 			goto err;
@@ -207,7 +271,7 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 		ev.data.fd = o->pktio_fd;
 		if (epoll_ctl(o->epoll_fd, EPOLL_CTL_ADD, o->pktio_fd, &ev) < 0)
 			goto err;
-		err = pktio_open(pktio_wake, o);
+		err = pktio_open(pktio_wake, o, udco_threaded(dco));
 		if (err < 0) {
 			close(o->pktio_fd); /* not open: not to be closed */
 			o->pktio_fd = -1;
@@ -238,6 +302,10 @@ void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
 		close(o->epoll_fd);
 	if (o->timer_fd >= 0)
 		close(o->timer_fd);
+	if (o->back_fd >= 0)
+		close(o->back_fd);
+	if (o->wake_fd >= 0)
+		close(o->wake_fd);
 	if (o->tun_fd >= 0)
 		close(o->tun_fd); /* the tun device vanishes with the fd */
 	if (g_engine == dco)
@@ -247,7 +315,12 @@ void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
 
 bool udco_os_tun_up(const struct udco_os *o)
 {
-	return o->tun_fd >= 0 || o->pktio_fd >= 0;
+	return at_load(&o->tun_fd) >= 0 || o->pktio_fd >= 0;
+}
+
+bool udco_os_tun_sync(const struct udco_os *o)
+{
+	return o->pktio_fd >= 0;
 }
 
 int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
@@ -256,7 +329,7 @@ int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
 		pktio_rx(pkt, len);
 		return 0;
 	}
-	return write(o->tun_fd, pkt, len) < 0 ? -errno : 0;
+	return write(at_load(&o->tun_fd), pkt, len) < 0 ? -errno : 0;
 }
 
 void udco_os_flush(const struct udco_os *o)
@@ -266,12 +339,32 @@ void udco_os_flush(const struct udco_os *o)
 		pktio_rx_done();
 }
 
-/* The next packet from the OS into @buf: its length, or 0 if none waits */
-static size_t tun_read(struct udco_os *o, uint8_t *buf, size_t cap)
+size_t udco_os_tun_read(struct udco_os *o, uint8_t *buf, size_t cap)
 {
-	ssize_t n = read(o->tun_fd, buf, cap);
+	ssize_t n = read(at_load(&o->tun_fd), buf, cap);
 
 	return n > 0 ? (size_t)n : 0;
+}
+
+bool udco_os_tun_wait(struct udco_os *o, bool tun)
+{
+	int fd = tun ? at_load(&o->tun_fd) : -1;
+	/* poll() skips a negative fd */
+	struct pollfd pfd[2] = {
+		{ .fd = o->wake_fd, .events = POLLIN },
+		{ .fd = fd, .events = POLLIN },
+	};
+
+	if (poll(pfd, 2, tun ? -1 : 100) <= 0)
+		return false; /* EINTR, or the time is up */
+	if (pfd[0].revents) {
+		event_take(o->wake_fd);
+		return false;
+	}
+	if (pfd[1].revents & POLLIN)
+		return true;
+	poll(pfd, 1, 100); /* a broken tun: no busy loop */
+	return false;
 }
 
 void udco_os_arm(struct udco_os *o, int64_t ms)
@@ -297,25 +390,27 @@ int udco_process_events(struct ldco_context *dco)
 
 	while ((n = epoll_wait(o->epoll_fd, evs, 8, 0)) > 0) {
 		for (int e = 0; e < n; e++) {
-			if (evs[e].data.fd == o->tun_fd) {
+			if (evs[e].data.fd == o->back_fd) {
+				if (event_take(o->back_fd)) {
+					udco_hand_back(dco);
+					if (o->pktio_fd >= 0)
+						pktio_drain(dco);
+				}
+			} else if (evs[e].data.fd == o->tun_fd) {
 				uint8_t pkt[UDCO_MAX_PKT];
 				size_t len;
 				int burst = 0;
 
 				while (burst++ < UDCO_TX_BURST &&
-				       (len = tun_read(o, pkt, sizeof(pkt))) > 0)
+				       (len = udco_os_tun_read(o, pkt,
+							       sizeof(pkt))))
 					udco_tun_tx(dco, pkt, len);
+				udco_tun_tx_end(dco);
 			} else if (evs[e].data.fd == o->timer_fd) {
-				uint64_t ticks;
-
-				if (read(o->timer_fd, &ticks,
-					 sizeof(ticks)) > 0)
+				if (event_take(o->timer_fd))
 					udco_timers(dco, true);
 			} else if (evs[e].data.fd == o->pktio_fd) {
-				uint64_t count;
-
-				if (read(o->pktio_fd, &count,
-					 sizeof(count)) > 0)
+				if (event_take(o->pktio_fd))
 					pktio_drain(dco);
 			}
 		}
@@ -331,8 +426,8 @@ int udco_process_events(struct ldco_context *dco)
  * Reading the socket one datagram per event-loop wakeup is a real
  * throughput limiter; batching with recvmmsg here keeps that hot loop
  * identical and optimal across every consumer.  Data packets are decrypted
- * and delivered to the tun in-library; the rare control packets are handed
- * back to the caller.
+ * and delivered to the tun in-library (udco_rx()); the rare control packets
+ * are handed back to the caller.
  */
 #define UDCO_RX_BATCH 16
 

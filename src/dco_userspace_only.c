@@ -123,6 +123,7 @@ void ldco_free(ldco_context_t *dco)
 	udco_free(dco); /* its timer sets dco->ev: stop it first */
 	ldco_events_free(dco);
 #else
+	udco_stop(dco); /* nothing sends once the sockets close */
 	ldco_events_free(dco); /* owned sockets, before the backend goes */
 	udco_free(dco);
 #endif

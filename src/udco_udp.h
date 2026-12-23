@@ -48,6 +48,16 @@ int udp_send_segmented(struct udp_batch *b);
 /* Segmented sends fail: one datagram a call from now on */
 void udp_segment_off(void);
 
+#ifndef _WIN32
+/*
+ * Send as many of @iov's @n datagrams to @dst from @fd, a socket of @family,
+ * as one call takes, without waiting: how many went out, -EAGAIN if the
+ * socket is full, or another negative errno, for the first one
+ */
+int udp_send_iov(int fd, int family, const struct sockaddr *dst,
+		 socklen_t dstlen, struct iovec *iov, int n);
+#endif
+
 /* Room for whatever the stack coalesces into one receive */
 #define UDP_RECV_MAX 0x10000
 
