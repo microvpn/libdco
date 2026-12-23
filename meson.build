@@ -187,6 +187,17 @@ else
       link_with           : [libdco, wire_examples],
       build_by_default    : false)
     test('wire', test_wire, timeout : 60)
+    # it attaches a tun fd, which only the Linux half of udco takes
+    if not is_darwin
+        test_peers = executable('test-peers',
+          sources             : ['tests/test_peers.c'],
+          include_directories : inc,
+          link_with           : libdco,
+          dependencies        : crypto_deps,
+          c_args              : c_args,
+          build_by_default    : false)
+        test('peers', test_peers, timeout : 120)
+    endif
 endif
 
 # Static analysis: `meson compile -C build cppcheck`.  It checks what this

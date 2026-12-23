@@ -98,38 +98,103 @@ void ldco_events_free(struct ldco_context *dco)
  * while a peer remains, which needs to know each peer's socket: recorded
  * here at ldco_new_peer(), dropped when the peer goes, whichever way
  * (ldco_del_peer(), or the backend's peer_del).
+ *
+ * One record per peer-id, in a table open-addressed by peer-id (linear
+ * probing, at most half full), so adding and dropping one costs the same
+ * with one peer or many.  An empty entry has no socket.
  */
+static unsigned int peer_sock_home(const struct ldco_context *dco,
+				   uint32_t peer_id)
+{
+	uint32_t h = peer_id;
+
+	h ^= h >> 16;
+	h *= 0x85ebca6bu;
+	h ^= h >> 13;
+	return h & (dco->cap_peer_socks - 1);
+}
+
+/* The entry of @peer_id's record, or the empty one where it would go */
+static unsigned int peer_sock_find(const struct ldco_context *dco,
+				   uint32_t peer_id)
+{
+	unsigned int mask = dco->cap_peer_socks - 1;
+	unsigned int i = peer_sock_home(dco, peer_id);
+
+	while (dco->peer_socks[i].sock && dco->peer_socks[i].peer_id != peer_id)
+		i = (i + 1) & mask;
+	return i;
+}
+
+/* Double the table (16 entries to start with); 0 or -ENOMEM */
+static int peer_socks_grow(struct ldco_context *dco)
+{
+	struct ldco_peer_sock *old = dco->peer_socks;
+	unsigned int ocap = dco->cap_peer_socks;
+	unsigned int cap = ocap ? ocap * 2 : 16;
+	struct ldco_peer_sock *p = calloc(cap, sizeof(*p));
+
+	if (!p)
+		return -ENOMEM;
+	dco->peer_socks = p;
+	dco->cap_peer_socks = cap;
+	for (unsigned int i = 0; i < ocap; i++)
+		if (old[i].sock)
+			p[peer_sock_find(dco, old[i].peer_id)] = old[i];
+	free(old);
+	return 0;
+}
+
 static int peer_sock_add(struct ldco_context *dco, uint32_t peer_id,
 			 struct ldco_socket *s)
 {
-	ldco_sock_peer_gone(dco, peer_id); /* a stale record of the same id */
-	if (dco->n_peer_socks == dco->cap_peer_socks) {
-		unsigned int cap = dco->cap_peer_socks ?
-					   dco->cap_peer_socks * 2 :
-					   16;
-		struct ldco_peer_sock *p =
-			realloc(dco->peer_socks, cap * sizeof(*p));
+	if (2 * (dco->n_peer_socks + 1) > dco->cap_peer_socks) {
+		int ret = peer_socks_grow(dco);
 
-		if (!p)
-			return -ENOMEM;
-		dco->peer_socks = p;
-		dco->cap_peer_socks = cap;
+		if (ret < 0)
+			return ret;
 	}
-	dco->peer_socks[dco->n_peer_socks++] =
-		(struct ldco_peer_sock){ .peer_id = peer_id, .sock = s };
+
+	unsigned int i = peer_sock_find(dco, peer_id);
+	struct ldco_peer_sock *e = &dco->peer_socks[i];
+
+	if (e->sock)
+		e->sock->peers--; /* a stale record of the same id */
+	else
+		dco->n_peer_socks++;
+	*e = (struct ldco_peer_sock){ .peer_id = peer_id, .sock = s };
 	s->peers++;
 	return 0;
 }
 
 void ldco_sock_peer_gone(struct ldco_context *dco, uint32_t peer_id)
 {
-	for (unsigned int i = 0; i < dco->n_peer_socks; i++) {
-		if (dco->peer_socks[i].peer_id != peer_id)
-			continue;
-		dco->peer_socks[i].sock->peers--;
-		dco->peer_socks[i] = dco->peer_socks[--dco->n_peer_socks];
+	if (!dco->n_peer_socks)
 		return;
+
+	unsigned int mask = dco->cap_peer_socks - 1;
+	unsigned int i = peer_sock_find(dco, peer_id), j = i;
+	struct ldco_peer_sock *t = dco->peer_socks;
+
+	if (!t[i].sock)
+		return;
+	t[i].sock->peers--;
+	dco->n_peer_socks--;
+	/* close the gap: move up each later record of the run that cannot
+	 * be found past it any more */
+	for (;;) {
+		j = (j + 1) & mask;
+		if (!t[j].sock)
+			break;
+
+		unsigned int k = peer_sock_home(dco, t[j].peer_id);
+
+		if (i <= j ? (k <= i || k > j) : (k <= i && k > j)) {
+			t[i] = t[j];
+			i = j;
+		}
 	}
+	t[i].sock = NULL;
 }
 
 /* A free slot of the socket table, or NULL with errno EMFILE */

@@ -43,11 +43,11 @@
 #include <time.h>
 
 #include <openssl/evp.h>
+#include <openssl/rand.h>
 
+#include "udco_limits.h"
 #include "udco_os.h"
 #include "udco_udp.h"
-
-#define UDCO_MAX_PEERS 32
 
 _Static_assert(LDCO_WIRE_PKT_MAX == UDCO_HDR_SIZE + UDCO_MAX_PKT,
 	       "a wire buffer holds a data packet");
@@ -90,6 +90,10 @@ struct udco_key {
 
 struct udco_peer {
 	bool used;
+	uint32_t slot; /* own index in the peer table */
+	uint32_t lnext, lprev; /* the live peers (struct udco), slot + 1 */
+	uint64_t added; /* struct udco's adds when it was linked */
+	uint32_t rhead; /* own routes (udco_route.pnext list), slot + 1 */
 	uint32_t peer_id; /* unique local handle */
 	uint32_t tx_id; /* stamped on TX */
 	uint32_t rx_id; /* matched on RX (per socket) */
@@ -137,14 +141,61 @@ struct udco_peer {
  * by longest-prefix match to the serving peer.  Each peer's own VPN
  * address is an implicit host route and need not be added here.
  */
-#define UDCO_MAX_ROUTES 256
-
 struct udco_route {
 	bool used;
 	uint8_t family; /* AF_INET / AF_INET6 */
 	uint8_t addr[16]; /* network, masked to prefixlen */
 	uint8_t prefixlen;
 	uint32_t peer_id; /* serving peer */
+	uint32_t pslot; /* serving peer's slot */
+	uint32_t pnext, pprev; /* serving peer's route list, slot + 1 */
+};
+
+/*
+ * Peers and routes live in slot tables that grow on demand, up to
+ * UDCO_MAX_PEERS / UDCO_MAX_ROUTES (counted exactly), and keep their peak
+ * size until udco_free().  Peer slots come in fixed blocks that never
+ * move, so a peer pointer stays valid across a callback that adds peers.
+ * A used-slot bitmap hands out the lowest free slot.  The live peers are
+ * also on a list, in the order they were added, so the timer and the
+ * stats dump visit the peers rather than the capacity.
+ *
+ * Lookup indexes are chained hash tables over the slots (head/next hold
+ * slot + 1, 0 ends a chain), sized to the slot capacity and rebuilt when
+ * it doubles, so the load factor stays at most 1.  Every hash takes a
+ * random per-context seed, so a caller who chooses the keys (route
+ * prefixes, addresses, ids) cannot aim them at one chain:
+ *
+ *   by_id  peer_id -> peer   (API calls)
+ *   by_rx  rx_id   -> peers  (data RX: the wire id translated to the
+ *                             peer, see peer_by_rx())
+ *   by_v4  vpn4    -> peers  (implicit /32 host route)
+ *   by_v6  vpn6    -> peers  (implicit /128 host route)
+ *   rt     (family, prefixlen, net) -> route, probed once per prefix
+ *          length in use, longest first (longest-prefix match)
+ *
+ * Each peer also heads a list of its routes, so removing a peer touches
+ * only its own routes.
+ */
+#define UDCO_SLOT_BLOCK 64 /* peer slots per block; initial capacity */
+
+struct udco_index {
+	uint32_t *head; /* [capacity] buckets */
+	uint32_t *next; /* [capacity] chain links */
+};
+
+struct udco_slots {
+	uint64_t *used; /* bitmap, capacity / 64 words */
+	uint32_t cap; /* power of two, >= UDCO_SLOT_BLOCK */
+	uint32_t hint; /* every slot below it is in use */
+};
+
+/* A walk over the live peers that may run callbacks: peer_unlink() moves
+ * every open walk past the peer it removes */
+struct udco_walk {
+	uint32_t next; /* slot + 1 of the peer to visit next, 0 at the end */
+	uint64_t until; /* the last peer it visits was added at this count */
+	struct udco_walk *outer;
 };
 
 struct udco {
@@ -152,8 +203,24 @@ struct udco {
 	int64_t next_tick; /* the engine's 1 s tick, os_now_ms() */
 	int64_t armed; /* when the timer fires */
 	struct udp_batch *txb; /* data packets the pass has not sent yet */
-	struct udco_peer peers[UDCO_MAX_PEERS];
-	struct udco_route routes[UDCO_MAX_ROUTES];
+
+	uint32_t seed; /* hash seed, drawn at udco_init() */
+	struct udco_peer **pblk; /* cap / UDCO_SLOT_BLOCK blocks */
+	struct udco_slots ps;
+	uint32_t npeers;
+	uint32_t lhead, ltail; /* the live peers, slot + 1 */
+	uint64_t adds; /* peers linked so far */
+	struct udco_walk *walks; /* open walks, innermost first */
+	struct udco_index by_id, by_rx, by_v4, by_v6;
+
+	struct udco_route *routes; /* [rs.cap] */
+	struct udco_slots rs;
+	uint32_t nroutes;
+	struct udco_index rt;
+	/* routes per prefix length, and the lengths in use, longest first */
+	uint32_t rt_plen_refs[2][129];
+	uint8_t rt_plens[2][129];
+	int rt_nplens[2];
 };
 
 /* ------------------------------------------------------------------ */
@@ -191,12 +258,332 @@ static time_t now_sec(void)
 	return (time_t)(os_now_ms() / 1000);
 }
 
+/* ------------------------------------------------------------------ */
+/* Slot tables and lookup indexes (see struct udco)                     */
+/* ------------------------------------------------------------------ */
+
+static struct udco_peer *slot_peer(struct udco *u, uint32_t slot)
+{
+	return &u->pblk[slot / UDCO_SLOT_BLOCK][slot % UDCO_SLOT_BLOCK];
+}
+
+/* Index of the lowest set bit of a non-zero word; MSVC has no
+ * __builtin_ctzll, and this runs only when a peer or route is added */
+static uint32_t lowest_bit(uint64_t w)
+{
+	uint32_t i = 0;
+
+	while (!(w & 1)) {
+		w >>= 1;
+		i++;
+	}
+	return i;
+}
+
+/* Mark and return the lowest free slot, or -1 when the table is full */
+static int64_t slot_take(struct udco_slots *s)
+{
+	for (uint32_t w = s->hint / 64; w < s->cap / 64; w++) {
+		if (s->used[w] == ~0ULL)
+			continue;
+		uint32_t slot = w * 64 + lowest_bit(~s->used[w]);
+
+		s->used[w] |= 1ULL << (slot % 64);
+		s->hint = slot;
+		return slot;
+	}
+	s->hint = s->cap;
+	return -1;
+}
+
+static void slot_put(struct udco_slots *s, uint32_t slot)
+{
+	s->used[slot / 64] &= ~(1ULL << (slot % 64));
+	if (slot < s->hint)
+		s->hint = slot;
+}
+
+/* Grow @s to @cap slots (zeroed bitmap tail); 0 or -ENOMEM */
+static int slots_grow(struct udco_slots *s, uint32_t cap)
+{
+	uint64_t *used = realloc(s->used, cap / 64 * sizeof(*used));
+
+	if (!used)
+		return -ENOMEM;
+	memset(used + s->cap / 64, 0, (cap - s->cap) / 64 * sizeof(*used));
+	s->used = used;
+	return 0;
+}
+
+static uint32_t mix32(uint32_t h)
+{
+	h ^= h >> 16;
+	h *= 0x85ebca6bu;
+	h ^= h >> 13;
+	h *= 0xc2b2ae35u;
+	h ^= h >> 16;
+	return h;
+}
+
+static uint32_t hash_bytes(const uint8_t *b, int len, uint32_t h)
+{
+	for (int i = 0; i < len; i += 4)
+		h = mix32(h ^ get_be32(b + i));
+	return h;
+}
+
+static void index_free(struct udco_index *ix)
+{
+	free(ix->head);
+	free(ix->next);
+	ix->head = ix->next = NULL;
+}
+
+static int index_alloc(struct udco_index *ix, uint32_t cap)
+{
+	ix->head = calloc(cap, sizeof(*ix->head));
+	ix->next = calloc(cap, sizeof(*ix->next));
+	if (!ix->head || !ix->next) {
+		index_free(ix);
+		return -ENOMEM;
+	}
+	return 0;
+}
+
+static void index_add(struct udco_index *ix, uint32_t b, uint32_t slot)
+{
+	ix->next[slot] = ix->head[b];
+	ix->head[b] = slot + 1;
+}
+
+static void index_del(struct udco_index *ix, uint32_t b, uint32_t slot)
+{
+	uint32_t *link = &ix->head[b];
+
+	while (*link && *link != slot + 1)
+		link = &ix->next[*link - 1];
+	if (*link)
+		*link = ix->next[slot];
+	ix->next[slot] = 0;
+}
+
+static uint32_t peer_bucket(const struct udco *u, uint32_t key)
+{
+	return mix32(key ^ u->seed) & (u->ps.cap - 1);
+}
+
+static uint32_t vpn6_key(const struct udco *u, const uint8_t *a)
+{
+	return hash_bytes(a, 16, u->seed);
+}
+
+static void peer_index_add(struct udco *u, uint32_t slot)
+{
+	const struct udco_peer *p = slot_peer(u, slot);
+
+	index_add(&u->by_id, peer_bucket(u, p->peer_id), slot);
+	index_add(&u->by_rx, peer_bucket(u, p->rx_id), slot);
+	if (p->has_vpn4)
+		index_add(&u->by_v4, peer_bucket(u, p->vpn4.s_addr), slot);
+	if (p->has_vpn6)
+		index_add(&u->by_v6,
+			  peer_bucket(u, vpn6_key(u, p->vpn6.s6_addr)), slot);
+}
+
+/* Double the peer table (new blocks, rebuilt indexes); 0, -ENOMEM, or
+ * -ENOSPC past the slots UDCO_MAX_PEERS needs (the caller keeps the count
+ * under it). */
+static int peers_grow(struct udco *u)
+{
+	uint32_t old = u->ps.cap, cap = old ? old * 2 : UDCO_SLOT_BLOCK;
+	struct udco_index ix[4] = { 0 };
+	struct udco_peer **pblk;
+	uint32_t b;
+
+	if (old >= UDCO_MAX_PEERS)
+		return -ENOSPC; /* only reached if a slot was never freed */
+
+	pblk = realloc(u->pblk, cap / UDCO_SLOT_BLOCK * sizeof(*pblk));
+	if (!pblk)
+		return -ENOMEM;
+	u->pblk = pblk;
+	for (b = old / UDCO_SLOT_BLOCK; b < cap / UDCO_SLOT_BLOCK; b++)
+		if (!(pblk[b] = calloc(UDCO_SLOT_BLOCK, sizeof(**pblk))))
+			goto err;
+	for (int i = 0; i < 4; i++)
+		if (index_alloc(&ix[i], cap) < 0)
+			goto err;
+	if (slots_grow(&u->ps, cap) < 0)
+		goto err;
+
+	index_free(&u->by_id);
+	index_free(&u->by_rx);
+	index_free(&u->by_v4);
+	index_free(&u->by_v6);
+	u->by_id = ix[0];
+	u->by_rx = ix[1];
+	u->by_v4 = ix[2];
+	u->by_v6 = ix[3];
+	u->ps.cap = cap;
+	for (uint32_t s = u->lhead; s; s = slot_peer(u, s - 1)->lnext)
+		peer_index_add(u, s - 1);
+	return 0;
+
+err:
+	for (int i = 0; i < 4; i++)
+		index_free(&ix[i]);
+	while (b-- > old / UDCO_SLOT_BLOCK) {
+		free(pblk[b]);
+		pblk[b] = NULL;
+	}
+	return -ENOMEM;
+}
+
+/* Publish a filled-in slot in every index it belongs to, and append it to
+ * the live list */
+static void peer_link(struct udco *u, uint32_t slot)
+{
+	struct udco_peer *p = slot_peer(u, slot);
+
+	peer_index_add(u, slot);
+	p->added = ++u->adds;
+	p->lprev = u->ltail;
+	p->lnext = 0;
+	if (u->ltail)
+		slot_peer(u, u->ltail - 1)->lnext = slot + 1;
+	else
+		u->lhead = slot + 1;
+	u->ltail = slot + 1;
+	u->npeers++;
+}
+
+/* Withdraw a slot from every index and the live list, and free it; call
+ * before clearing it */
+static void peer_unlink(struct udco *u, uint32_t slot)
+{
+	const struct udco_peer *p = slot_peer(u, slot);
+
+	index_del(&u->by_id, peer_bucket(u, p->peer_id), slot);
+	index_del(&u->by_rx, peer_bucket(u, p->rx_id), slot);
+	if (p->has_vpn4)
+		index_del(&u->by_v4, peer_bucket(u, p->vpn4.s_addr), slot);
+	if (p->has_vpn6)
+		index_del(&u->by_v6,
+			  peer_bucket(u, vpn6_key(u, p->vpn6.s6_addr)), slot);
+	for (struct udco_walk *w = u->walks; w; w = w->outer)
+		if (w->next == slot + 1)
+			w->next = p->lnext;
+	if (p->lprev)
+		slot_peer(u, p->lprev - 1)->lnext = p->lnext;
+	else
+		u->lhead = p->lnext;
+	if (p->lnext)
+		slot_peer(u, p->lnext - 1)->lprev = p->lprev;
+	else
+		u->ltail = p->lprev;
+	slot_put(&u->ps, slot);
+	u->npeers--;
+}
+
+/* A walk visits the peers live when it begins, in the order they were
+ * added, less those deleted before it reaches them: never one added since,
+ * so a callback that adds peers cannot keep it going. */
+static void walk_begin(struct udco *u, struct udco_walk *w)
+{
+	w->next = u->lhead;
+	w->until = u->adds;
+	w->outer = u->walks;
+	u->walks = w;
+}
+
+/* The next live peer of @w, or NULL at the end, which closes @w: a walk
+ * runs to its end */
+static struct udco_peer *walk_next(struct udco *u, struct udco_walk *w)
+{
+	struct udco_peer *p = w->next ? slot_peer(u, w->next - 1) : NULL;
+
+	/* the peers added since it began are all at the end of the list */
+	if (!p || p->added > w->until) {
+		u->walks = w->outer;
+		return NULL;
+	}
+	w->next = p->lnext;
+	return p;
+}
+
 static struct udco_peer *peer_by_id(struct udco *u, uint32_t peer_id)
 {
-	for (int i = 0; i < UDCO_MAX_PEERS; i++)
-		if (u->peers[i].used && u->peers[i].peer_id == peer_id)
-			return &u->peers[i];
+	for (uint32_t i = u->by_id.head[peer_bucket(u, peer_id)]; i;
+	     i = u->by_id.next[i - 1]) {
+		struct udco_peer *t = slot_peer(u, i - 1);
+
+		if (t->peer_id == peer_id)
+			return t;
+	}
 	return NULL;
+}
+
+/*
+ * The peer a DATA_V2 packet with @rx_id, received on @socket_fd, belongs
+ * to.  Several peers may share an rx_id when remote servers assign it
+ * independently (each pulled session then has its own socket), so the
+ * peer on the receiving socket wins; failing that, a lone peer with that
+ * rx_id on another socket is accepted, and several are ambiguous.  Same
+ * rules as the kernel's lookup.
+ *
+ * One chain on rx_id answers both questions.  It is short unless many
+ * peers share one rx_id, which takes one node with sessions to that many
+ * servers that all assigned it the same id: a handful at most.
+ */
+static struct udco_peer *peer_by_rx(struct udco *u, uint32_t rx_id,
+				    int socket_fd)
+{
+	struct udco_peer *other = NULL;
+	bool ambiguous = false;
+
+	for (uint32_t i = u->by_rx.head[peer_bucket(u, rx_id)]; i;
+	     i = u->by_rx.next[i - 1]) {
+		struct udco_peer *t = slot_peer(u, i - 1);
+
+		if (t->rx_id != rx_id)
+			continue;
+		if (t->sockfd == socket_fd)
+			return t;
+		if (other)
+			ambiguous = true;
+		other = t;
+	}
+	return ambiguous ? NULL : other;
+}
+
+/* The peer whose own VPN address is @addr; the lowest slot on a tie */
+static struct udco_peer *peer_by_vpn(struct udco *u, int family,
+				     const uint8_t *addr)
+{
+	const struct udco_index *ix;
+	uint32_t key, best = 0;
+
+	if (family == AF_INET) {
+		struct in_addr a;
+
+		memcpy(&a, addr, 4);
+		key = a.s_addr;
+		ix = &u->by_v4;
+	} else {
+		key = vpn6_key(u, addr);
+		ix = &u->by_v6;
+	}
+	for (uint32_t i = ix->head[peer_bucket(u, key)]; i;
+	     i = ix->next[i - 1]) {
+		const struct udco_peer *t = slot_peer(u, i - 1);
+		bool hit = family == AF_INET ?
+				   memcmp(addr, &t->vpn4, 4) == 0 :
+				   memcmp(addr, &t->vpn6, 16) == 0;
+
+		if (hit && (!best || i < best))
+			best = i;
+	}
+	return best ? slot_peer(u, best - 1) : NULL;
 }
 
 /* IP bytes and port of @sa; an IPv4-mapped IPv6 address counts as IPv4 */
@@ -266,15 +653,9 @@ static void peer_update_remote(struct udco_peer *p, const struct sockaddr *src,
  * mesh peer, alone or not, is no such default router. */
 static struct udco_peer *sole_peer(struct udco *u)
 {
-	struct udco_peer *only = NULL;
+	struct udco_peer *only =
+		u->npeers == 1 ? slot_peer(u, u->lhead - 1) : NULL;
 
-	for (int i = 0; i < UDCO_MAX_PEERS; i++) {
-		if (!u->peers[i].used)
-			continue;
-		if (only)
-			return NULL; /* more than one */
-		only = &u->peers[i];
-	}
 	return only && only->router ? only : NULL;
 }
 
@@ -282,24 +663,150 @@ static struct udco_peer *sole_peer(struct udco *u)
 /* Inner-IP routing table                                               */
 /* ------------------------------------------------------------------ */
 
-/* Is @addr inside the @plen-bit prefix @net? (both @alen bytes long) */
-static bool addr_in_prefix(const uint8_t *addr, const uint8_t *net, int plen,
-			   int alen)
+static int fam_idx(int family)
 {
-	int full = plen / 8;
-	int rem = plen % 8;
+	return family == AF_INET ? 0 : 1;
+}
 
-	if (full > alen)
-		return false;
-	if (memcmp(addr, net, full) != 0)
-		return false;
-	if (rem) {
-		uint8_t mask = (uint8_t)(0xFF << (8 - rem));
+static uint32_t route_bucket(const struct udco *u, int family, int plen,
+			     const uint8_t *net)
+{
+	uint32_t h = hash_bytes(net, family == AF_INET ? 4 : 16,
+				u->seed ^ (uint32_t)(family << 8 | plen));
 
-		if ((addr[full] & mask) != (net[full] & mask))
-			return false;
+	return h & (u->rs.cap - 1);
+}
+
+/* Copy @alen-byte @addr into @net masked to @plen bits */
+static void mask_prefix(uint8_t *net, const uint8_t *addr, int plen, int alen)
+{
+	int full = plen / 8, rem = plen % 8;
+
+	memcpy(net, addr, (size_t)alen);
+	if (rem)
+		net[full++] &= (uint8_t)(0xFF << (8 - rem));
+	for (int i = full; i < alen; i++)
+		net[i] = 0;
+}
+
+/* The route slot for exactly (@family, @plen, @net), or -1 */
+static int64_t route_find(struct udco *u, int family, int plen,
+			  const uint8_t *net)
+{
+	int alen = family == AF_INET ? 4 : 16;
+
+	for (uint32_t i = u->rt.head[route_bucket(u, family, plen, net)]; i;
+	     i = u->rt.next[i - 1]) {
+		const struct udco_route *r = &u->routes[i - 1];
+
+		if (r->family == family && r->prefixlen == plen &&
+		    memcmp(r->addr, net, (size_t)alen) == 0)
+			return i - 1;
 	}
-	return true;
+	return -1;
+}
+
+/* Rebuild the longest-first list of prefix lengths in use for @f */
+static void route_plens_rebuild(struct udco *u, int f)
+{
+	int n = 0;
+
+	for (int plen = 128; plen >= 0; plen--)
+		if (u->rt_plen_refs[f][plen])
+			u->rt_plens[f][n++] = (uint8_t)plen;
+	u->rt_nplens[f] = n;
+}
+
+/* Double the route table (rebuilt index); 0, -ENOMEM, or -ENOSPC past
+ * the slots UDCO_MAX_ROUTES needs (the caller keeps the count under it). */
+static int routes_grow(struct udco *u)
+{
+	uint32_t old = u->rs.cap, cap = old ? old * 2 : UDCO_SLOT_BLOCK;
+	struct udco_index ix = { 0 };
+	struct udco_route *routes;
+
+	if (old >= UDCO_MAX_ROUTES)
+		return -ENOSPC; /* only reached if a slot was never freed */
+
+	routes = realloc(u->routes, cap * sizeof(*routes));
+	if (!routes)
+		return -ENOMEM;
+	memset(routes + old, 0, (cap - old) * sizeof(*routes));
+	u->routes = routes;
+	if (index_alloc(&ix, cap) < 0)
+		return -ENOMEM;
+	if (slots_grow(&u->rs, cap) < 0) {
+		index_free(&ix);
+		return -ENOMEM;
+	}
+	index_free(&u->rt);
+	u->rt = ix;
+	u->rs.cap = cap;
+	for (uint32_t s = 0; s < old; s++) {
+		const struct udco_route *r = &u->routes[s];
+
+		if (r->used)
+			index_add(&u->rt,
+				  route_bucket(u, r->family, r->prefixlen,
+					       r->addr),
+				  s);
+	}
+	return 0;
+}
+
+/* Put route @rs on the route list of the peer in slot @ps */
+static void route_peer_link(struct udco *u, uint32_t rs, uint32_t ps)
+{
+	struct udco_route *r = &u->routes[rs];
+	struct udco_peer *p = slot_peer(u, ps);
+
+	r->pslot = ps;
+	r->pprev = 0;
+	r->pnext = p->rhead;
+	if (r->pnext)
+		u->routes[r->pnext - 1].pprev = rs + 1;
+	p->rhead = rs + 1;
+}
+
+static void route_peer_unlink(struct udco *u, uint32_t rs)
+{
+	struct udco_route *r = &u->routes[rs];
+
+	if (r->pprev)
+		u->routes[r->pprev - 1].pnext = r->pnext;
+	else
+		slot_peer(u, r->pslot)->rhead = r->pnext;
+	if (r->pnext)
+		u->routes[r->pnext - 1].pprev = r->pprev;
+	r->pnext = r->pprev = 0;
+}
+
+static void route_link(struct udco *u, uint32_t slot)
+{
+	const struct udco_route *r = &u->routes[slot];
+	int f = fam_idx(r->family);
+
+	index_add(&u->rt, route_bucket(u, r->family, r->prefixlen, r->addr),
+		  slot);
+	route_peer_link(u, slot, r->pslot);
+	if (u->rt_plen_refs[f][r->prefixlen]++ == 0)
+		route_plens_rebuild(u, f);
+	u->nroutes++;
+}
+
+static void route_unlink(struct udco *u, uint32_t slot)
+{
+	struct udco_route *r = &u->routes[slot];
+	int f = fam_idx(r->family);
+
+	index_del(&u->rt, route_bucket(u, r->family, r->prefixlen, r->addr),
+		  slot);
+	route_peer_unlink(u, slot);
+	if (--u->rt_plen_refs[f][r->prefixlen] == 0)
+		route_plens_rebuild(u, f);
+	slot_put(&u->rs, slot);
+	r->used = false;
+	u->nroutes--;
 }
 
 /* Resolve @addr to the serving peer by longest-prefix match over the
@@ -308,46 +815,36 @@ static struct udco_peer *lookup_peer(struct udco *u, int family,
 				     const uint8_t *addr)
 {
 	int alen = family == AF_INET ? 4 : 16;
-	int best = -1;
-	struct udco_peer *bp = NULL;
+	int f = fam_idx(family);
+	uint8_t net[16];
 
 	/* implicit host route: a peer's own VPN address (most specific) */
-	for (int i = 0; i < UDCO_MAX_PEERS; i++) {
-		struct udco_peer *p = &u->peers[i];
+	struct udco_peer *p = peer_by_vpn(u, family, addr);
 
-		if (!p->used)
-			continue;
-		if (family == AF_INET && p->has_vpn4 &&
-		    memcmp(addr, &p->vpn4, 4) == 0)
-			return p; /* /32, cannot be beaten */
-		if (family == AF_INET6 && p->has_vpn6 &&
-		    memcmp(addr, &p->vpn6, 16) == 0)
-			return p; /* /128 */
+	if (p)
+		return p;
+
+	/* one exact-match probe per prefix length in use, longest first; a
+	 * route never outlives its peer (purge_routes) */
+	for (int n = 0; n < u->rt_nplens[f]; n++) {
+		int plen = u->rt_plens[f][n];
+
+		mask_prefix(net, addr, plen, alen);
+		int64_t slot = route_find(u, family, plen, net);
+
+		if (slot >= 0)
+			return slot_peer(u, u->routes[slot].pslot);
 	}
-
-	for (int i = 0; i < UDCO_MAX_ROUTES; i++) {
-		const struct udco_route *r = &u->routes[i];
-
-		if (!r->used || r->family != family)
-			continue;
-		if ((int)r->prefixlen > best &&
-		    addr_in_prefix(addr, r->addr, r->prefixlen, alen)) {
-			struct udco_peer *p = peer_by_id(u, r->peer_id);
-
-			if (p) {
-				best = r->prefixlen;
-				bp = p;
-			}
-		}
-	}
-	return bp;
+	return NULL;
 }
 
-static void purge_routes(struct udco *u, uint32_t peer_id)
+/* Drop every route served by the peer in slot @ps */
+static void purge_routes(struct udco *u, uint32_t ps)
 {
-	for (int i = 0; i < UDCO_MAX_ROUTES; i++)
-		if (u->routes[i].used && u->routes[i].peer_id == peer_id)
-			u->routes[i].used = false;
+	const struct udco_peer *p = slot_peer(u, ps);
+
+	while (p->rhead)
+		route_unlink(u, p->rhead - 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -364,12 +861,11 @@ static void key_clear(struct udco_key *k)
 /* Free @p's slot: its keys, and the routes that point to it */
 static void peer_release(struct udco *u, struct udco_peer *p)
 {
-	const uint32_t peer_id = p->peer_id;
-
+	purge_routes(u, p->slot);
+	peer_unlink(u, p->slot);
 	key_clear(&p->keys[0]);
 	key_clear(&p->keys[1]);
 	memset(p, 0, sizeof(*p));
-	purge_routes(u, peer_id);
 }
 
 static const EVP_CIPHER *cipher_for(ldco_cipher_t cipher, size_t klen)
@@ -768,23 +1264,9 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 	 * peer-id) the receiving socket breaks the tie — same rules as the
 	 * kernel's by-rx_id lookup.
 	 */
-	struct udco_peer *p = NULL;
-	int candidates = 0;
+	struct udco_peer *p = peer_by_rx(u, rx_id, socket_fd);
 
-	for (int i = 0; i < UDCO_MAX_PEERS; i++) {
-		struct udco_peer *t = &u->peers[i];
-
-		if (!t->used || t->rx_id != rx_id)
-			continue;
-		candidates++;
-		if (t->sockfd == socket_fd) {
-			p = t;
-			break;
-		}
-		if (!p)
-			p = t;
-	}
-	if (!p || (candidates > 1 && p->sockfd != socket_fd))
+	if (!p)
 		return -ENOENT;
 
 	struct udco_key *k = key_for_rx(p, key_id);
@@ -905,13 +1387,11 @@ void udco_timer_tick(struct ldco_context *dco)
 {
 	struct udco *u = dco->udco;
 	time_t now = now_sec();
+	struct udco_walk w;
+	struct udco_peer *p;
 
-	for (int i = 0; i < UDCO_MAX_PEERS; i++) {
-		struct udco_peer *p = &u->peers[i];
-
-		if (!p->used)
-			continue;
-
+	walk_begin(u, &w);
+	while ((p = walk_next(u, &w))) {
 		if (p->keepalive_timeout > 0 &&
 		    now - p->last_rx >= p->keepalive_timeout) {
 			uint32_t peer_id = p->peer_id;
@@ -998,24 +1478,25 @@ int udco_new_peer(struct ldco_context *dco, uint32_t peer_id, uint32_t tx_id,
 		  const struct in_addr *vpn_ipv4, const struct in6_addr *vpn_ipv6)
 {
 	struct udco *u = dco->udco;
-	struct udco_peer *p = NULL;
 	int socket_fd = sock->fd;
 
+	/* the DATA_V2 header carries 24 bits: a larger id could not be
+	 * matched on RX, nor stamped as given on TX
+	 */
+	if (tx_id > 0xFFFFFF || rx_id > 0xFFFFFF)
+		return -EINVAL;
 	if (peer_by_id(u, peer_id))
 		return -EEXIST;
 
-	for (int i = 0; i < UDCO_MAX_PEERS; i++) {
-		struct udco_peer *t = &u->peers[i];
+	/* same (rx_id, socket) as an existing peer would make one of the two
+	 * unreachable — reject, like the kernel
+	 */
+	const struct udco_peer *dup = peer_by_rx(u, rx_id, socket_fd);
 
-		/* same (rx_id, socket) as an existing peer would make one
-		 * of the two unreachable — reject, like the kernel
-		 */
-		if (t->used && t->rx_id == rx_id && t->sockfd == socket_fd)
-			return -EEXIST;
-		if (!t->used && !p)
-			p = t;
-	}
-	if (!p)
+	if (dup && dup->sockfd == socket_fd)
+		return -EEXIST;
+
+	if (u->npeers >= UDCO_MAX_PEERS)
 		return -ENOSPC;
 
 	/* A TCP peer is sent through its connection's send queue and needs
@@ -1024,7 +1505,20 @@ int udco_new_peer(struct ldco_context *dco, uint32_t peer_id, uint32_t tx_id,
 	 */
 	bool is_tcp = sock->kind == LDCO_SOCK_TCP;
 
+	int64_t slot = slot_take(&u->ps);
+
+	if (slot < 0) {
+		int ret = peers_grow(u);
+
+		if (ret < 0)
+			return ret;
+		slot = slot_take(&u->ps);
+	}
+
+	struct udco_peer *p = slot_peer(u, (uint32_t)slot);
+
 	memset(p, 0, sizeof(*p));
+	p->slot = (uint32_t)slot;
 	p->peer_id = peer_id;
 	p->tx_id = tx_id & 0xFFFFFF;
 	p->rx_id = rx_id & 0xFFFFFF;
@@ -1047,6 +1541,7 @@ int udco_new_peer(struct ldco_context *dco, uint32_t peer_id, uint32_t tx_id,
 	}
 	p->last_tx = p->last_rx = now_sec();
 	p->used = true;
+	peer_link(u, p->slot);
 	return 0;
 }
 
@@ -1086,21 +1581,8 @@ static int route_net(int family, const uint8_t *addr, int prefixlen,
 	    prefixlen > alen * 8)
 		return -EINVAL;
 	memset(net, 0, 16);
-	memcpy(net, addr, alen);
-	int full = prefixlen / 8, rem = prefixlen % 8;
-
-	if (rem)
-		net[full++] &= (uint8_t)(0xFF << (8 - rem));
-	for (int i = full; i < alen; i++)
-		net[i] = 0;
+	mask_prefix(net, addr, prefixlen, alen);
 	return 0;
-}
-
-static bool route_is(const struct udco_route *r, int family,
-		     const uint8_t *net, int prefixlen)
-{
-	return r->used && r->family == family && r->prefixlen == prefixlen &&
-	       memcmp(r->addr, net, family == AF_INET ? 4 : 16) == 0;
 }
 
 int udco_route_add(struct ldco_context *dco, uint32_t peer_id, int family,
@@ -1109,35 +1591,47 @@ int udco_route_add(struct ldco_context *dco, uint32_t peer_id, int family,
 	struct udco *u = dco->udco;
 	int alen = family == AF_INET ? 4 : 16;
 	uint8_t net[16];
-	int free_slot = -1, ret;
+	int ret;
+	const struct udco_peer *p = peer_by_id(u, peer_id);
 
-	if (!peer_by_id(u, peer_id))
+	if (!p)
 		return -ENOENT;
 	ret = route_net(family, addr, prefixlen, net);
 	if (ret)
 		return ret;
 
 	/* replace an existing identical prefix, else take a free slot */
-	for (int i = 0; i < UDCO_MAX_ROUTES; i++) {
-		struct udco_route *r = &u->routes[i];
+	int64_t slot = route_find(u, family, prefixlen, net);
 
-		if (route_is(r, family, net, prefixlen)) {
-			r->peer_id = peer_id;
-			return 0;
+	if (slot >= 0) {
+		struct udco_route *r = &u->routes[slot];
+
+		if (r->pslot != p->slot) {
+			route_peer_unlink(u, (uint32_t)slot);
+			route_peer_link(u, (uint32_t)slot, p->slot);
 		}
-		if (!r->used && free_slot < 0)
-			free_slot = i;
+		r->peer_id = peer_id;
+		return 0;
 	}
-	if (free_slot < 0)
+	if (u->nroutes >= UDCO_MAX_ROUTES)
 		return -ENOSPC;
+	slot = slot_take(&u->rs);
+	if (slot < 0) {
+		ret = routes_grow(u);
+		if (ret < 0)
+			return ret;
+		slot = slot_take(&u->rs);
+	}
 
-	struct udco_route *r = &u->routes[free_slot];
+	struct udco_route *r = &u->routes[slot];
 
 	r->used = true;
 	r->family = (uint8_t)family;
 	memcpy(r->addr, net, alen);
 	r->prefixlen = (uint8_t)prefixlen;
 	r->peer_id = peer_id;
+	r->pslot = p->slot;
+	route_link(u, (uint32_t)slot);
 	return 0;
 }
 
@@ -1151,16 +1645,12 @@ int udco_route_del(struct ldco_context *dco, uint32_t peer_id, int family,
 	if (ret)
 		return ret;
 	/* only @peer_id's: the prefix may serve another peer by now */
-	for (int i = 0; i < UDCO_MAX_ROUTES; i++) {
-		struct udco_route *r = &u->routes[i];
+	int64_t slot = route_find(u, family, prefixlen, net);
 
-		if (route_is(r, family, net, prefixlen) &&
-		    r->peer_id == peer_id) {
-			r->used = false;
-			return 0;
-		}
-	}
-	return -ENOENT;
+	if (slot < 0 || u->routes[slot].peer_id != peer_id)
+		return -ENOENT;
+	route_unlink(u, (uint32_t)slot);
+	return 0;
 }
 
 int udco_peer_set_router(struct ldco_context *dco, uint32_t peer_id,
@@ -1218,12 +1708,14 @@ int udco_get_peer_stats(struct ldco_context *dco, uint32_t peer_id)
 int udco_get_all_peer_stats(struct ldco_context *dco)
 {
 	struct udco *u = dco->udco;
+	struct udco_walk w;
+	struct udco_peer *p;
 
-	for (int i = 0; i < UDCO_MAX_PEERS; i++)
-		if (u->peers[i].used && dco->cbs.peer_stats)
-			dco->cbs.peer_stats(u->peers[i].peer_id,
-					    &u->peers[i].stats,
-					    dco->user_data);
+	if (!dco->cbs.peer_stats)
+		return 0;
+	walk_begin(u, &w);
+	while ((p = walk_next(u, &w)))
+		dco->cbs.peer_stats(p->peer_id, &p->stats, dco->user_data);
 	return 0;
 }
 
@@ -1292,10 +1784,15 @@ int udco_init(struct ldco_context *dco)
 	if (!u)
 		return -ENOMEM;
 	dco->udco = u;
-	u->txb = calloc(1, sizeof(*u->txb));
-	if (!u->txb) {
+	if (RAND_bytes((unsigned char *)&u->seed, sizeof(u->seed)) != 1)
+		ret = -EIO;
+	else if (!(u->txb = calloc(1, sizeof(*u->txb))))
+		ret = -ENOMEM;
+	else if ((ret = peers_grow(u)) == 0)
+		ret = routes_grow(u);
+	if (ret < 0) {
 		udco_free(dco);
-		return -ENOMEM;
+		return ret;
 	}
 	ret = udco_os_init(dco, &u->os);
 	if (ret < 0) {
@@ -1313,12 +1810,23 @@ void udco_free(struct ldco_context *dco)
 
 	if (!u)
 		return;
-	for (int i = 0; i < UDCO_MAX_PEERS; i++) {
-		if (u->peers[i].used) {
-			key_clear(&u->peers[i].keys[0]);
-			key_clear(&u->peers[i].keys[1]);
-		}
+	for (uint32_t i = u->lhead; i; i = slot_peer(u, i - 1)->lnext) {
+		struct udco_peer *p = slot_peer(u, i - 1);
+
+		key_clear(&p->keys[0]);
+		key_clear(&p->keys[1]);
 	}
+	for (uint32_t b = 0; b < u->ps.cap / UDCO_SLOT_BLOCK; b++)
+		free(u->pblk[b]);
+	free(u->pblk);
+	free(u->ps.used);
+	index_free(&u->by_id);
+	index_free(&u->by_rx);
+	index_free(&u->by_v4);
+	index_free(&u->by_v6);
+	free(u->routes);
+	free(u->rs.used);
+	index_free(&u->rt);
 	udco_os_free(dco, u->os);
 	free(u->txb);
 	free(u);

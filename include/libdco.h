@@ -334,7 +334,11 @@ int ldco_userspace_tx(const uint8_t *pkt, size_t len);
  * @cbs        callback table; individual entries may be NULL
  * @user_data  opaque pointer forwarded verbatim to every callback
  *
+ * The userspace backend allocates its first peer and route tables here.
+ *
  * @return  allocated handle on success; NULL on failure with errno set
+ *          (on the userspace backend, ENOMEM when it cannot allocate its
+ *          tables and EIO when it cannot draw a random seed)
  */
 ldco_context_t *ldco_new(const char *ifname, ldco_mode_t mode,
 		       const struct ldco_callbacks *cbs, void *user_data);
@@ -817,12 +821,15 @@ const struct ldco_wire_host *ldco_wire_host(void);
  * waiting up to a second.
  *
  * @return  0 on success, negative errno on failure (-EINVAL for a socket
- *          of another context, a listener, or a missing or extra @remote;
+ *          of another context, a listener, or a missing or extra @remote,
+ *          and on the userspace backend for a @tx_id or @rx_id past 24 bits;
  *          on a TCP connection, -ENOTCONN when it is not up or is gone,
  *          -EBUSY when it already carries a peer, -ETIMEDOUT when its
  *          send queue could not be sent; -EOPNOTSUPP when @rx_id is not
  *          @peer_id and the kernel cannot match an rx_id: mainline ovpn
- *          cannot)
+ *          cannot; on the userspace backend, -ENOSPC when the interface
+ *          has UDCO_MAX_PEERS peers, 4096 by default, and -ENOMEM when
+ *          the peer table cannot grow)
  */
 int ldco_new_peer(ldco_context_t *dco, uint32_t peer_id, uint32_t tx_id,
 		  uint32_t rx_id, ldco_socket_t *sock,
@@ -865,7 +872,12 @@ int ldco_del_peer(ldco_context_t *dco, uint32_t peer_id);
  * address as next-hop), so this call is a no-op there and returns 0.  On
  * Windows it adds a driver iroute (OVPN_IOCTL_MP_ADD_IROUTE).
  *
- * @return  0 on success, negative errno on failure
+ * The userspace backend holds up to UDCO_MAX_ROUTES routes per interface,
+ * 65536 by default; replacing a prefix it holds succeeds at the limit.
+ *
+ * @return  0 on success, negative errno on failure (on the userspace
+ *          backend, -ENOSPC at the route limit and -ENOMEM when the route
+ *          table cannot grow)
  */
 int ldco_route_add(ldco_context_t *dco, uint32_t peer_id,
 		  const struct in_addr *dst4, const struct in6_addr *dst6,

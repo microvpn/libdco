@@ -21,8 +21,7 @@
 #include <sys/socket.h>
 
 #include "libdco.h"
-
-#define MAX_ROUTES 256 /* the userspace backend's table */
+#include "udco_limits.h" /* the userspace backend's route limit */
 
 static int failures;
 
@@ -130,6 +129,24 @@ static void test_invalid(void)
 	ldco_free(dco);
 }
 
+/* A route added and deleted more times than the table holds keeps reusing
+ * its slot: the table does not fill up */
+static void test_churn(void)
+{
+	ldco_context_t *dco = two_peers();
+	struct in_addr a;
+	int i;
+
+	for (i = 0; i < UDCO_MAX_ROUTES + 64; i++) {
+		a.s_addr = htonl(0x0A000000u + (uint32_t)i);
+		if (ldco_route_add(dco, 1, &a, NULL, 32) ||
+		    ldco_route_del(dco, 1, &a, NULL, 32))
+			break;
+	}
+	CHECK(i == UDCO_MAX_ROUTES + 64);
+	ldco_free(dco);
+}
+
 /* A removed entry's slot can be taken again */
 static void test_slot_reuse(void)
 {
@@ -137,16 +154,22 @@ static void test_slot_reuse(void)
 	struct in_addr a;
 	int i;
 
-	for (i = 0; i < MAX_ROUTES; i++) {
-		a.s_addr = htonl(0x0A000000u | (uint32_t)i << 8);
-		if (ldco_route_add(dco, 1, &a, NULL, 24))
+	for (i = 0; i < UDCO_MAX_ROUTES; i++) {
+		a.s_addr = htonl(0x0A000000u + (uint32_t)i);
+		if (ldco_route_add(dco, 1, &a, NULL, 32))
 			break;
 	}
-	CHECK(i == MAX_ROUTES);
+	CHECK(i == UDCO_MAX_ROUTES);
 	a.s_addr = htonl(0x0B000000u);
 	CHECK(ldco_route_add(dco, 2, &a, NULL, 24) == -ENOSPC);
-	a.s_addr = htonl(0x0A000500u);
-	CHECK(ldco_route_del(dco, 1, &a, NULL, 24) == 0);
+	/* a full table still takes a prefix it holds, for another peer */
+	a.s_addr = htonl(0x0A000007u);
+	CHECK(ldco_route_add(dco, 2, &a, NULL, 32) == 0);
+	CHECK(ldco_route_del(dco, 1, &a, NULL, 32) == -ENOENT);
+	CHECK(ldco_route_del(dco, 2, &a, NULL, 32) == 0);
+	CHECK(ldco_route_add(dco, 1, &a, NULL, 32) == 0);
+	a.s_addr = htonl(0x0A000005u);
+	CHECK(ldco_route_del(dco, 1, &a, NULL, 32) == 0);
 	a.s_addr = htonl(0x0B000000u);
 	CHECK(ldco_route_add(dco, 2, &a, NULL, 24) == 0);
 	/* deleting a peer frees its slots too */
@@ -168,6 +191,7 @@ int main(void)
 	} tests[] = {
 		{ "del", test_del },
 		{ "other_owner", test_other_owner },
+		{ "churn", test_churn },
 		{ "invalid", test_invalid },
 		{ "slot_reuse", test_slot_reuse },
 	};

@@ -212,7 +212,7 @@ struct ldco_context {
 	unsigned int wireq_len;
 	bool tcp_deferred; /* a TCP socket has tx_deferred set */
 	struct ldco_socket socks[LDCO_MAX_SOCKETS];
-	struct ldco_peer_sock *peer_socks; /* unordered */
+	struct ldco_peer_sock *peer_socks; /* by peer-id, see socket.c */
 	unsigned int n_peer_socks, cap_peer_socks;
 };
 

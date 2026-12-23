@@ -136,7 +136,13 @@ ordered send queue per connection that control and data packets share. A
 connection that fails or closes is reported once through the `socket_closed`
 callback; the application then deletes its peer and closes the socket.
 
-udco currently supports AES-GCM keys and up to 32 peers per interface.
+udco currently supports AES-GCM keys, up to 4096 peers per interface (the
+build-time `UDCO_MAX_PEERS`, at most 1048576) and up to 65536 routes
+(`UDCO_MAX_ROUTES`, at most 1048576), both set in `src/udco_limits.h`. Its
+tables grow with the peers and routes actually configured and keep their
+largest size until the interface is freed: about 550 bytes a peer and 44
+bytes a route. `ldco_new_peer()` and `ldco_route_add()` return `-ENOSPC` at
+the limit and `-ENOMEM` when a table cannot grow.
 
 ## Wire filters
 
