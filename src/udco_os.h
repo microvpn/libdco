@@ -39,9 +39,20 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os);
 void udco_os_free(const struct ldco_context *dco, struct udco_os *os);
 /* Whether a tun is attached to take packets */
 bool udco_os_tun_up(const struct udco_os *os);
-/* Hand one packet to the OS: 0, or negative errno */
-int udco_os_tun_write(struct udco_os *os, const uint8_t *pkt, size_t len);
-/* Send what tun writes the pass queued */
+/* Hand one packet to the OS: 0, or negative errno.  1 if it is held: then it
+ * is counted in @stats when written, at the latest by udco_os_tun_sync()
+ */
+int udco_os_tun_write(struct udco_os *os, const uint8_t *pkt, size_t len,
+		      struct ldco_peer_stats *stats);
+/*
+ * Write the packets held.  To be called before a peer's vpn_rx counters are
+ * read or its slot is freed, and before each callback to the embedder, which
+ * may do either and expects the packets that came before it on the tun.
+ * Only a wire filter's callbacks are exempt: they run for every packet, and
+ * nothing could be held.
+ */
+void udco_os_tun_sync(struct udco_os *os);
+/* Send what tun writes the pass queued, but for those held */
 void udco_os_flush(const struct udco_os *os);
 /* Fire the timer once, @ms (at least 1) from now, instead of when it was */
 void udco_os_arm(struct udco_os *os, int64_t ms);

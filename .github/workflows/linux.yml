@@ -18,7 +18,10 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ubuntu:26.04
+    container:
+      image: ubuntu:26.04
+      # for udco-tun-open: a tun, in network namespaces of its own
+      options: --device /dev/net/tun --cap-add NET_ADMIN --cap-add SYS_ADMIN
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install dependencies
@@ -36,6 +39,8 @@ jobs:
           meson compile -C build
           meson compile -C build-userspace
       - name: Test
+        env:
+          LDCO_NEED_TUN: 1 # fail, not skip, without a tun
         run: |
           meson test -C build --print-errorlogs
           meson test -C build-userspace --print-errorlogs

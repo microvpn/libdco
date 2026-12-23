@@ -323,6 +323,8 @@ int udco_wait_handles(const struct ldco_context *dco, HANDLE *h, int max);
 #endif
 /* Send what the pass queued, to peers and to the tun */
 void udco_flush(struct ldco_context *dco);
+/* Before a callback, see udco_os_tun_sync() */
+void udco_sync(const struct ldco_context *dco);
 int udco_process_events(struct ldco_context *dco);
 int udco_new_peer(struct ldco_context *dco, uint32_t peer_id, uint32_t tx_id,
 		  uint32_t rx_id, struct ldco_socket *sock,

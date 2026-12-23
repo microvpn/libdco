@@ -26,10 +26,21 @@
 
 #include "udco_os.h"
 #include "udco_pktio.h"
+#include "udco_tun_linux.h"
 #include "udco_udp.h"
+
+/* Offload, on a tun udco opened itself */
+struct tun_offload {
+	struct tun_split in;
+	struct tun_merge out;
+	bool resume; /* the tun is watched for writing too, see tun_resume() */
+	size_t held; /* bytes of the packets @out refers to, in buf[] */
+	uint8_t buf[256 * 1024];
+};
 
 struct udco_os {
 	int tun_fd;
+	struct tun_offload *offload; /* NULL: none, tun_fd has bare packets */
 	int epoll_fd;
 	int timer_fd;
 	int pktio_fd; /* eventfd: the packet interface has packets queued */
@@ -62,6 +73,19 @@ void ldco_userspace_defer_tun(void)
 	g_defer_tun = true;
 }
 
+/* Close the tun, after the packets held.  One we made vanishes with the fd,
+ * but a persistent one would keep the offload for whoever opens it next
+ */
+static void tun_close(struct udco_os *o)
+{
+	udco_os_tun_sync(o);
+	if (o->offload)
+		ioctl(o->tun_fd, TUNSETOFFLOAD, 0);
+	free(o->offload);
+	o->offload = NULL;
+	close(o->tun_fd);
+}
+
 int ldco_userspace_attach_tun_fd(int fd)
 {
 	if (fd < 0)
@@ -85,7 +109,7 @@ int ldco_userspace_attach_tun_fd(int fd)
 
 	if (o->tun_fd >= 0) {
 		epoll_ctl(o->epoll_fd, EPOLL_CTL_DEL, o->tun_fd, NULL);
-		close(o->tun_fd);
+		tun_close(o);
 	}
 	o->tun_fd = fd;
 
@@ -105,7 +129,12 @@ int ldco_userspace_attach_tun_fd(int fd)
 #define IFF_BACKPRESSURE 0x0080
 #endif
 
-static int tun_open(const char *ifname)
+#ifndef TUN_F_USO4 /* linux/if_tun.h, 6.2 */
+#define TUN_F_USO4 0x20
+#define TUN_F_USO6 0x40
+#endif
+
+static int tun_create(const char *ifname, int flags)
 {
 	struct ifreq ifr;
 	int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -114,7 +143,7 @@ static int tun_open(const char *ifname)
 		return -errno;
 
 	memset(&ifr, 0, sizeof(ifr));
-	ifr.ifr_flags = IFF_TUN | IFF_NO_PI | IFF_BACKPRESSURE;
+	ifr.ifr_flags = (short)(IFF_TUN | IFF_NO_PI | IFF_BACKPRESSURE | flags);
 	strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
 	if (ioctl(fd, TUNSETIFF, &ifr) < 0) {
 		int err = -errno;
@@ -131,6 +160,44 @@ static int tun_open(const char *ifname)
 		ioctl(s, SIOCSIFMTU, &ifr);
 		close(s);
 	}
+	return fd;
+}
+
+/* Open @ifname with offload: a tun fd, or negative errno */
+static int tun_open_offload(struct udco_os *o, const char *ifname)
+{
+	const unsigned int tcp = TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6;
+	int hdr = TUN_VNET_LEN;
+	int fd = tun_create(ifname, IFF_VNET_HDR);
+
+	if (fd < 0)
+		return fd;
+	o->offload = calloc(1, sizeof(*o->offload));
+	/* a persistent device keeps the header size it was last given */
+	if (!o->offload || ioctl(fd, TUNSETVNETHDRSZ, &hdr) < 0 ||
+	    ioctl(fd, TUNSETOFFLOAD, tcp) < 0) {
+		int err = o->offload ? -errno : -ENOMEM;
+
+		free(o->offload);
+		o->offload = NULL;
+		close(fd);
+		return err;
+	}
+	tun_merge_init(&o->offload->out, fd,
+		       ioctl(fd, TUNSETOFFLOAD,
+			     tcp | TUN_F_USO4 | TUN_F_USO6) == 0);
+	return fd;
+}
+
+static int tun_open(struct udco_os *o, const char *ifname)
+{
+	int fd = tun_open_offload(o, ifname);
+
+	if (fd >= 0)
+		return fd;
+	fd = tun_create(ifname, 0);
+	if (fd >= 0)
+		ioctl(fd, TUNSETOFFLOAD, 0); /* see tun_close() */
 	return fd;
 }
 
@@ -174,7 +241,7 @@ int udco_os_init(struct ldco_context *dco, struct udco_os **os)
 		 * until then the engine runs without a tunnel device
 		 */
 	} else {
-		o->tun_fd = tun_open(dco->ifname);
+		o->tun_fd = tun_open(o, dco->ifname);
 		if (o->tun_fd < 0) {
 			fprintf(stderr,
 				"libdco: udco: cannot open tun %s: %s\n",
@@ -239,7 +306,7 @@ void udco_os_free(const struct ldco_context *dco, struct udco_os *o)
 	if (o->timer_fd >= 0)
 		close(o->timer_fd);
 	if (o->tun_fd >= 0)
-		close(o->tun_fd); /* the tun device vanishes with the fd */
+		tun_close(o);
 	if (g_engine == dco)
 		g_engine = NULL;
 	free(o);
@@ -250,18 +317,36 @@ bool udco_os_tun_up(const struct udco_os *o)
 	return o->tun_fd >= 0 || o->pktio_fd >= 0;
 }
 
-int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
+void udco_os_tun_sync(struct udco_os *o)
 {
+	if (o->offload && o->offload->held) {
+		tun_merge_flush(&o->offload->out);
+		o->offload->held = 0;
+	}
+}
+
+int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len,
+		      struct ldco_peer_stats *stats)
+{
+	struct tun_offload *of = o->offload;
+
 	if (o->pktio_fd >= 0) {
 		pktio_rx(pkt, len);
 		return 0;
 	}
-	return write(o->tun_fd, pkt, len) < 0 ? -errno : 0;
+	if (!of)
+		return write(o->tun_fd, pkt, len) < 0 ? -errno : 0;
+	if (of->held + len > sizeof(of->buf))
+		udco_os_tun_sync(o);
+	memcpy(of->buf + of->held, pkt, len);
+	tun_merge_add(&of->out, of->buf + of->held, len, stats);
+	of->held += len;
+	return 1;
 }
 
 void udco_os_flush(const struct udco_os *o)
 {
-	/* tun writes go out one at a time */
+	/* tun writes go out one at a time, or are held */
 	if (o->pktio_fd >= 0)
 		pktio_rx_done();
 }
@@ -269,9 +354,32 @@ void udco_os_flush(const struct udco_os *o)
 /* The next packet from the OS into @buf: its length, or 0 if none waits */
 static size_t tun_read(struct udco_os *o, uint8_t *buf, size_t cap)
 {
+	if (o->offload)
+		return tun_split_read(&o->offload->in, o->tun_fd, buf, cap);
+
 	ssize_t n = read(o->tun_fd, buf, cap);
 
 	return n > 0 ? (size_t)n : 0;
+}
+
+/* The burst may end inside a large read, and the tun does not turn readable
+ * for the rest of it.  Until that is sent have it reported as writable, which
+ * it is while the interface is up
+ */
+static void tun_resume(const struct udco_os *o)
+{
+	struct tun_offload *of = o->offload;
+
+	if (!of || of->resume == of->in.left)
+		return;
+
+	struct epoll_event ev = {
+		.events = EPOLLIN | (of->in.left ? EPOLLOUT : 0),
+		.data.fd = o->tun_fd,
+	};
+
+	of->resume = of->in.left;
+	epoll_ctl(o->epoll_fd, EPOLL_CTL_MOD, o->tun_fd, &ev);
 }
 
 void udco_os_arm(struct udco_os *o, int64_t ms)
@@ -305,6 +413,7 @@ int udco_process_events(struct ldco_context *dco)
 				while (burst++ < UDCO_TX_BURST &&
 				       (len = tun_read(o, pkt, sizeof(pkt))) > 0)
 					udco_tun_tx(dco, pkt, len);
+				tun_resume(o);
 			} else if (evs[e].data.fd == o->timer_fd) {
 				uint64_t ticks;
 

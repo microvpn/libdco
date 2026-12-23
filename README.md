@@ -83,7 +83,9 @@ is active.
 udco gets the tunnel's packets in one of three ways. On Linux it creates a
 tun device named after the interface by default, and
 `ldco_userspace_set_tun_fd()` and `ldco_userspace_attach_tun_fd()` give it
-a tun fd the embedder opened instead. On Linux and Darwin,
+a tun fd the embedder opened instead. A tun udco opens itself reads and
+writes up to 64 KB of a flow at a time where the kernel can
+(`IFF_VNET_HDR`). On Linux and Darwin,
 `ldco_userspace_set_packet_io()` replaces the tun with callbacks: udco
 hands over each decrypted packet, and the embedder passes the packets to
 send to `ldco_userspace_tx()`, from any thread. Darwin has only the

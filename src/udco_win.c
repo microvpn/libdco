@@ -100,9 +100,16 @@ bool udco_os_tun_up(const struct udco_os *o)
 	return o->pkt && pkt_alive(o->pkt);
 }
 
-int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len)
+int udco_os_tun_write(struct udco_os *o, const uint8_t *pkt, size_t len,
+		      struct ldco_peer_stats *stats)
 {
+	(void)stats;
 	return pkt_write(o->pkt, pkt, len);
+}
+
+void udco_os_tun_sync(struct udco_os *o)
+{
+	(void)o; /* a queued packet is counted already */
 }
 
 void udco_os_flush(const struct udco_os *o)

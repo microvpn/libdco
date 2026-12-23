@@ -69,6 +69,9 @@ else
                'src/udco_@0@.c'.format(os), 'src/socket_@0@.c'.format(os)]
     # the packet interface takes packets from another thread
     deps    = crypto_deps + [dependency('threads')]
+    if os == 'linux'
+        sources += ['src/udco_tun_linux.c']
+    endif
     # only Linux has the ovpn kernel module
     if get_option('userspace_only') or is_darwin
         # udco alone: neither the kernel backend nor libnl
@@ -176,6 +179,35 @@ else
       link_with           : libdco,
       build_by_default    : false)
     test('snat', test_snat, timeout : 60)
+    if os == 'linux'
+        test_tun_linux = executable('test-udco-tun-linux',
+          sources             : ['tests/test_udco_tun_linux.c',
+                                 'src/udco_tun_linux.c'],
+          include_directories : inc,
+          build_by_default    : false)
+        test('udco-tun-linux', test_tun_linux, timeout : 60)
+        # they include some of udco's files, and the kernel backend is not in them
+        offload_args = {
+          'include_directories' : inc,
+          'c_args'              : ['-DLIBDCO_USERSPACE_ONLY'],
+          'dependencies'        : crypto_deps + [dependency('threads')],
+          'build_by_default'    : false}
+        offload_sources = files('src/socket.c', 'src/wire.c',
+                                'src/udco_udp.c', 'src/udco_pktio.c',
+                                'src/udco_udp_linux.c', 'src/socket_linux.c',
+                                'src/dco_userspace_only.c')
+        test_offload = executable('test-udco-offload',
+          ['tests/test_udco_offload.c', 'src/udco_tun_linux.c',
+           offload_sources],
+          kwargs : offload_args)
+        test('udco-offload', test_offload, timeout : 60)
+        # needs a tun, in network namespaces of its own: skipped without,
+        # but for LDCO_NEED_TUN=1
+        test_tun_open = executable('test-udco-tun-open',
+          ['tests/test_udco_tun_open.c', 'src/udco.c', offload_sources],
+          kwargs : offload_args)
+        test('udco-tun-open', test_tun_open, timeout : 60)
+    endif
     # examples/: built and tested, not installed
     wire_examples = static_library('wire-examples',
       sources             : ['examples/wire_xor.c', 'examples/wire_pad.c',

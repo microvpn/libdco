@@ -366,6 +366,7 @@ static void peer_release(struct udco *u, struct udco_peer *p)
 {
 	const uint32_t peer_id = p->peer_id;
 
+	udco_os_tun_sync(u->os);
 	key_clear(&p->keys[0]);
 	key_clear(&p->keys[1]);
 	memset(p, 0, sizeof(*p));
@@ -858,13 +859,15 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 
 	snat_rx(p, plain, plen);
 
-	int ret = udco_os_tun_write(u->os, plain, plen);
+	int ret = udco_os_tun_write(u->os, plain, plen, &p->stats);
 
 	if (ret < 0)
 		return ret;
 
-	p->stats.vpn_rx_packets++;
-	p->stats.vpn_rx_bytes += plen;
+	if (ret == 0) {
+		p->stats.vpn_rx_packets++;
+		p->stats.vpn_rx_bytes += plen;
+	}
 	return 0;
 }
 
@@ -936,6 +939,7 @@ void udco_timer_tick(struct ldco_context *dco)
 			socklen_t addrlen = p->remote_len;
 
 			p->float_pending = false;
+			udco_os_tun_sync(u->os);
 			if (dco->cbs.peer_float) {
 				dco->cbs.peer_float(p->peer_id,
 						    (struct sockaddr *)&addr,
@@ -953,6 +957,7 @@ void udco_timer_tick(struct ldco_context *dco)
 		if (k->valid && k->tx_pktid >= UDCO_PKTID_WARN &&
 		    !k->swap_notified && dco->cbs.key_swap_needed) {
 			k->swap_notified = true;
+			udco_os_tun_sync(u->os);
 			dco->cbs.key_swap_needed(p->peer_id, k->key_id,
 						 dco->user_data);
 			if (!p->used)
@@ -1210,6 +1215,7 @@ int udco_get_peer_stats(struct ldco_context *dco, uint32_t peer_id)
 
 	if (!p)
 		return -ENOENT;
+	udco_os_tun_sync(dco->udco->os);
 	if (dco->cbs.peer_stats)
 		dco->cbs.peer_stats(p->peer_id, &p->stats, dco->user_data);
 	return 0;
@@ -1219,6 +1225,7 @@ int udco_get_all_peer_stats(struct ldco_context *dco)
 {
 	struct udco *u = dco->udco;
 
+	udco_os_tun_sync(u->os);
 	for (int i = 0; i < UDCO_MAX_PEERS; i++)
 		if (u->peers[i].used && dco->cbs.peer_stats)
 			dco->cbs.peer_stats(u->peers[i].peer_id,
@@ -1325,8 +1332,15 @@ void udco_free(struct ldco_context *dco)
 	dco->udco = NULL;
 }
 
+void udco_sync(const struct ldco_context *dco)
+{
+	if (dco->udco)
+		udco_os_tun_sync(dco->udco->os);
+}
+
 void udco_flush(struct ldco_context *dco)
 {
 	udp_batch_flush(dco->udco->txb);
+	udco_os_tun_sync(dco->udco->os);
 	udco_os_flush(dco->udco->os);
 }
