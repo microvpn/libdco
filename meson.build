@@ -167,7 +167,7 @@ else
       sources             : ['tests/test_packet_io.c'],
       include_directories : inc,
       link_with           : libdco,
-      dependencies        : [dependency('threads')],
+      dependencies        : [dependency('threads'), dependency('libcrypto')],
       build_by_default    : false)
     test('packet-io', test_packet_io, timeout : 60)
     test_snat = executable('test-snat',

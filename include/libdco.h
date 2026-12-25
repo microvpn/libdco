@@ -960,7 +960,8 @@ int ldco_get_all_peer_stats(ldco_context_t *dco);
  * @peer_id             target peer
  * @key_id              key identifier (0–7, matching the OpenVPN key-id)
  * @slot                LDCO_KEY_SLOT_PRIMARY or LDCO_KEY_SLOT_SECONDARY
- * @cipher              cipher algorithm
+ * @cipher              cipher algorithm: AES-GCM or ChaCha20-Poly1305,
+ *                      whose keys are 32 bytes
  * @encrypt_key         raw encryption key material
  * @encrypt_key_len     length of @encrypt_key in bytes
  * @encrypt_nonce_tail  LDCO_NONCE_TAIL_SIZE bytes; nonce suffix for encryption
@@ -968,7 +969,8 @@ int ldco_get_all_peer_stats(ldco_context_t *dco);
  * @decrypt_key_len     length of @decrypt_key in bytes
  * @decrypt_nonce_tail  LDCO_NONCE_TAIL_SIZE bytes; nonce suffix for decryption
  *
- * @return  0 on success, negative errno on failure
+ * @return  0 on success, negative errno on failure (-EINVAL for a cipher
+ *          or key length a backend does not take)
  */
 int ldco_new_key(ldco_context_t *dco, uint32_t peer_id, int key_id,
 		ldco_key_slot_t slot, ldco_cipher_t cipher,
