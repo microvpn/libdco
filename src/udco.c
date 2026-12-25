@@ -42,6 +42,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 #include "udco_os.h"
@@ -388,6 +389,25 @@ static const EVP_CIPHER *cipher_for(ldco_cipher_t cipher, size_t klen)
 	default:
 		return NULL;
 	}
+}
+
+int udco_cipher_supported(ldco_cipher_t cipher)
+{
+	const EVP_CIPHER *c = cipher_for(cipher, 32);
+	EVP_CIPHER_CTX *ctx;
+	int ok;
+
+	if (cipher == LDCO_CIPHER_AES_GCM)
+		return 1;
+	if (!c)
+		return 0;
+	/* libcrypto in FIPS mode names ChaCha20-Poly1305 but refuses it */
+	ctx = EVP_CIPHER_CTX_new();
+	ERR_set_mark();
+	ok = ctx && EVP_EncryptInit_ex(ctx, c, NULL, NULL, NULL) == 1;
+	ERR_pop_to_mark();
+	EVP_CIPHER_CTX_free(ctx);
+	return ok;
 }
 
 static int key_setup(struct udco_key *k, int key_id, ldco_cipher_t cipher,

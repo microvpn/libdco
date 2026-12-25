@@ -4,6 +4,7 @@
 ; Exports of libdco.dll on Windows: every function in include/libdco.h.
 ; Keep in step with the header (tests/test_win.c links against the DLL).
 EXPORTS
+	ldco_cipher_supported
 	ldco_del_key
 	ldco_del_peer
 	ldco_free

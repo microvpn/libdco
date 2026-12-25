@@ -126,6 +126,8 @@ int main(void)
 	CHECK(h != NULL);
 	CHECK(ldco_get_fd(dco) == -1);
 	CHECK(ldco_is_userspace(dco) == 0);
+	CHECK(ldco_cipher_supported(LDCO_CIPHER_AES_GCM));
+	CHECK(!ldco_cipher_supported(LDCO_CIPHER_NONE));
 	printf("adapter: \"%s\", ifindex %u\n", ldco_get_ifname(dco),
 	       ldco_get_ifindex(dco));
 	CHECK(ldco_get_ifname(dco)[0] != '\0');

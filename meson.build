@@ -1,5 +1,5 @@
 project('libdco', 'c',
-  version         : '0.1.0',
+  version         : '0.2.0',
   license         : 'MPL-2.0',
   default_options : [
     'c_std=c11',
@@ -24,7 +24,7 @@ if is_windows
     c_args   = ['-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AND_MEAN']
     deps     = [cc.find_library('ws2_32'), cc.find_library('setupapi'),
                 cc.find_library('cfgmgr32'), cc.find_library('iphlpapi'),
-                dependency('libcrypto')]
+                cc.find_library('bcrypt'), dependency('libcrypto')]
 
     dwin_args = []
     uw_args   = ['-DLIBDCO_USERSPACE_ONLY', '-D_CRT_SECURE_NO_WARNINGS']

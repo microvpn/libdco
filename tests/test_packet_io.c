@@ -237,6 +237,9 @@ static void test_loop_chacha(void)
 					      LDCO_CIPHER_CHACHA20_POLY1305);
 	uint8_t pkt[PKT_LEN];
 
+	CHECK(ldco_cipher_supported(LDCO_CIPHER_AES_GCM));
+	CHECK(ldco_cipher_supported(LDCO_CIPHER_CHACHA20_POLY1305));
+	CHECK(!ldco_cipher_supported(LDCO_CIPHER_NONE));
 	for (uint32_t seq = 0; seq < 8; seq++) {
 		make_pkt(pkt, seq);
 		CHECK(ldco_userspace_tx(pkt, sizeof(pkt)) == 0);
@@ -359,10 +362,10 @@ static void test_chacha_known_answer(void)
 	ldco_free(st.dco);
 }
 
-/* libcrypto in FIPS mode refuses ChaCha20-Poly1305's keys with -EINVAL, the
- * error for a cipher a backend does not take.  No FIPS provider is loaded
- * here, so libcrypto refuses every cipher, AES-GCM too: what is checked is
- * how a refusal comes back. */
+/* libcrypto in FIPS mode refuses ChaCha20-Poly1305, which must show, and
+ * its keys with -EINVAL, the error for a cipher a backend does not take.
+ * No FIPS provider is loaded here, so libcrypto refuses every cipher,
+ * AES-GCM too: what is checked is how a refusal comes back. */
 static void test_cipher_fips(void)
 {
 	static const uint8_t key[32] = { 0xc1 };
@@ -371,10 +374,12 @@ static void test_cipher_fips(void)
 	ldco_context_t *dco = new_tunnel(&st);
 
 	CHECK(EVP_default_properties_enable_fips(NULL, 1) == 1);
+	CHECK(!ldco_cipher_supported(LDCO_CIPHER_CHACHA20_POLY1305));
 	CHECK(ldco_new_key(dco, 1, 1, LDCO_KEY_SLOT_SECONDARY,
 			   LDCO_CIPHER_CHACHA20_POLY1305, key, sizeof(key),
 			   tail, key, sizeof(key), tail) == -EINVAL);
 	CHECK(EVP_default_properties_enable_fips(NULL, 0) == 1);
+	CHECK(ldco_cipher_supported(LDCO_CIPHER_CHACHA20_POLY1305));
 	ldco_free(dco);
 }
 

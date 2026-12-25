@@ -1017,6 +1017,25 @@ int ldco_is_available(void);
 int ldco_is_userspace(const ldco_context_t *dco);
 
 /**
+ * ldco_cipher_supported - whether ldco_new_key() can take @cipher's keys
+ *
+ * Ask before offering a cipher to a peer: ovpn-dco-win has
+ * ChaCha20-Poly1305 only where Windows' own crypto does, and FIPS mode, of
+ * the kernel or libcrypto, refuses it.  On Windows, ask once a context
+ * exists, as the first one picks the backend.
+ *
+ * 0 is certain, 1 a best guess: where the kernel's FIPS mode cannot be
+ * read, it counts as off, and ldco_new_key() may still refuse the cipher.
+ *
+ * Each call asks anew: it reads a /proc file, or opens a Windows crypto
+ * provider, and sets up a cipher context.  Once a session is fine; once a
+ * packet is not.
+ *
+ * @return  1 if the backend supports the cipher, 0 otherwise
+ */
+int ldco_cipher_supported(ldco_cipher_t cipher);
+
+/**
  * ldco_get_version - return a string identifying the kernel module version
  *
  * For the in-tree ovpn module (Linux ≥ 6.16) returns the kernel release
