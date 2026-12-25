@@ -244,6 +244,11 @@ int ldco_is_userspace(const ldco_context_t *dco)
 	return 1; /* userspace-only build */
 }
 
+int ldco_cipher_supported(ldco_cipher_t cipher)
+{
+	return udco_cipher_supported(cipher);
+}
+
 const char *ldco_get_version(void)
 {
 	return "userspace";

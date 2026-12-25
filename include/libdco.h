@@ -960,7 +960,8 @@ int ldco_get_all_peer_stats(ldco_context_t *dco);
  * @peer_id             target peer
  * @key_id              key identifier (0–7, matching the OpenVPN key-id)
  * @slot                LDCO_KEY_SLOT_PRIMARY or LDCO_KEY_SLOT_SECONDARY
- * @cipher              cipher algorithm
+ * @cipher              cipher algorithm: AES-GCM or ChaCha20-Poly1305,
+ *                      whose keys are 32 bytes
  * @encrypt_key         raw encryption key material
  * @encrypt_key_len     length of @encrypt_key in bytes
  * @encrypt_nonce_tail  LDCO_NONCE_TAIL_SIZE bytes; nonce suffix for encryption
@@ -968,7 +969,8 @@ int ldco_get_all_peer_stats(ldco_context_t *dco);
  * @decrypt_key_len     length of @decrypt_key in bytes
  * @decrypt_nonce_tail  LDCO_NONCE_TAIL_SIZE bytes; nonce suffix for decryption
  *
- * @return  0 on success, negative errno on failure
+ * @return  0 on success, negative errno on failure (-EINVAL for a cipher
+ *          or key length a backend does not take)
  */
 int ldco_new_key(ldco_context_t *dco, uint32_t peer_id, int key_id,
 		ldco_key_slot_t slot, ldco_cipher_t cipher,
@@ -1013,6 +1015,25 @@ int ldco_is_available(void);
  *          one backend for every context, @dco may be NULL.
  */
 int ldco_is_userspace(const ldco_context_t *dco);
+
+/**
+ * ldco_cipher_supported - whether ldco_new_key() can take @cipher's keys
+ *
+ * Ask before offering a cipher to a peer: ovpn-dco-win has
+ * ChaCha20-Poly1305 only where Windows' own crypto does, and FIPS mode, of
+ * the kernel or libcrypto, refuses it.  On Windows, ask once a context
+ * exists, as the first one picks the backend.
+ *
+ * 0 is certain, 1 a best guess: where the kernel's FIPS mode cannot be
+ * read, it counts as off, and ldco_new_key() may still refuse the cipher.
+ *
+ * Each call asks anew: it reads a /proc file, or opens a Windows crypto
+ * provider, and sets up a cipher context.  Once a session is fine; once a
+ * packet is not.
+ *
+ * @return  1 if the backend supports the cipher, 0 otherwise
+ */
+int ldco_cipher_supported(ldco_cipher_t cipher);
 
 /**
  * ldco_get_version - return a string identifying the kernel module version

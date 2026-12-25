@@ -42,6 +42,7 @@
 #include <string.h>
 #include <time.h>
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 
 #include "udco_os.h"
@@ -374,8 +375,10 @@ static void peer_release(struct udco *u, struct udco_peer *p)
 
 static const EVP_CIPHER *cipher_for(ldco_cipher_t cipher, size_t klen)
 {
+	if (cipher == LDCO_CIPHER_CHACHA20_POLY1305)
+		return klen == 32 ? EVP_chacha20_poly1305() : NULL;
 	if (cipher != LDCO_CIPHER_AES_GCM)
-		return NULL; /* AES-GCM only (what the API consumer uses) */
+		return NULL;
 	switch (klen) {
 	case 16:
 		return EVP_aes_128_gcm();
@@ -388,12 +391,32 @@ static const EVP_CIPHER *cipher_for(ldco_cipher_t cipher, size_t klen)
 	}
 }
 
+int udco_cipher_supported(ldco_cipher_t cipher)
+{
+	const EVP_CIPHER *c = cipher_for(cipher, 32);
+	EVP_CIPHER_CTX *ctx;
+	int ok;
+
+	if (cipher == LDCO_CIPHER_AES_GCM)
+		return 1;
+	if (!c)
+		return 0;
+	/* libcrypto in FIPS mode names ChaCha20-Poly1305 but refuses it */
+	ctx = EVP_CIPHER_CTX_new();
+	ERR_set_mark();
+	ok = ctx && EVP_EncryptInit_ex(ctx, c, NULL, NULL, NULL) == 1;
+	ERR_pop_to_mark();
+	EVP_CIPHER_CTX_free(ctx);
+	return ok;
+}
+
 static int key_setup(struct udco_key *k, int key_id, ldco_cipher_t cipher,
 		     const uint8_t *ekey, size_t eklen, const uint8_t *etail,
 		     const uint8_t *dkey, size_t dklen, const uint8_t *dtail)
 {
 	const EVP_CIPHER *ec = cipher_for(cipher, eklen);
 	const EVP_CIPHER *dc = cipher_for(cipher, dklen);
+	int ret = -ENOMEM;
 
 	if (!ec || !dc)
 		return -EINVAL;
@@ -404,14 +427,16 @@ static int key_setup(struct udco_key *k, int key_id, ldco_cipher_t cipher,
 	if (!k->enc || !k->dec)
 		goto err;
 
-	/* Bind cipher + key once; per-packet calls only reset the IV */
+	/* Bind cipher + key once; per-packet calls only reset the IV.  Failing
+	 * here is libcrypto refusing the cipher, as FIPS mode does ChaCha */
+	ret = -EINVAL;
 	if (EVP_EncryptInit_ex(k->enc, ec, NULL, NULL, NULL) != 1 ||
-	    EVP_CIPHER_CTX_ctrl(k->enc, EVP_CTRL_GCM_SET_IVLEN,
+	    EVP_CIPHER_CTX_ctrl(k->enc, EVP_CTRL_AEAD_SET_IVLEN,
 				UDCO_NONCE_SIZE, NULL) != 1 ||
 	    EVP_EncryptInit_ex(k->enc, NULL, NULL, ekey, NULL) != 1)
 		goto err;
 	if (EVP_DecryptInit_ex(k->dec, dc, NULL, NULL, NULL) != 1 ||
-	    EVP_CIPHER_CTX_ctrl(k->dec, EVP_CTRL_GCM_SET_IVLEN,
+	    EVP_CIPHER_CTX_ctrl(k->dec, EVP_CTRL_AEAD_SET_IVLEN,
 				UDCO_NONCE_SIZE, NULL) != 1 ||
 	    EVP_DecryptInit_ex(k->dec, NULL, NULL, dkey, NULL) != 1)
 		goto err;
@@ -424,7 +449,7 @@ static int key_setup(struct udco_key *k, int key_id, ldco_cipher_t cipher,
 
 err:
 	key_clear(k);
-	return -ENOMEM;
+	return ret;
 }
 
 /* Select the RX key slot whose key_id matches the packet's */
@@ -555,7 +580,7 @@ static int udco_peer_tx(struct udco_peer *p, const uint8_t *payload,
 			      UDCO_OP_SIZE + UDCO_PKTID_SIZE) != 1 ||
 	    EVP_EncryptUpdate(k->enc, ct, &outl, payload, (int)plen) != 1 ||
 	    EVP_EncryptFinal_ex(k->enc, ct + outl, &finl) != 1 ||
-	    EVP_CIPHER_CTX_ctrl(k->enc, EVP_CTRL_GCM_GET_TAG, UDCO_TAG_SIZE,
+	    EVP_CIPHER_CTX_ctrl(k->enc, EVP_CTRL_AEAD_GET_TAG, UDCO_TAG_SIZE,
 				tag) != 1)
 		return -EIO;
 
@@ -804,7 +829,7 @@ int udco_rx(struct ldco_context *dco, int socket_fd, const uint8_t *pkt,
 	    EVP_DecryptUpdate(k->dec, NULL, &outl, pkt,
 			      UDCO_OP_SIZE + UDCO_PKTID_SIZE) != 1 ||
 	    EVP_DecryptUpdate(k->dec, plain, &outl, ct, (int)ctlen) != 1 ||
-	    EVP_CIPHER_CTX_ctrl(k->dec, EVP_CTRL_GCM_SET_TAG, UDCO_TAG_SIZE,
+	    EVP_CIPHER_CTX_ctrl(k->dec, EVP_CTRL_AEAD_SET_TAG, UDCO_TAG_SIZE,
 				(void *)(uintptr_t)tag) != 1 ||
 	    EVP_DecryptFinal_ex(k->dec, plain + outl, &finl) != 1)
 		return -EBADMSG; /* authentication failure */

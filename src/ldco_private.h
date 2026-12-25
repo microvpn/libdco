@@ -334,6 +334,8 @@ int udco_set_peer(struct ldco_context *dco, uint32_t peer_id,
 int udco_del_peer(struct ldco_context *dco, uint32_t peer_id);
 int udco_get_peer_stats(struct ldco_context *dco, uint32_t peer_id);
 int udco_get_all_peer_stats(struct ldco_context *dco);
+/* ldco_cipher_supported() for udco */
+int udco_cipher_supported(ldco_cipher_t cipher);
 int udco_new_key(struct ldco_context *dco, uint32_t peer_id, int key_id,
 		 ldco_key_slot_t slot, ldco_cipher_t cipher,
 		 const uint8_t *encrypt_key, size_t encrypt_key_len,

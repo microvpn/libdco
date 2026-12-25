@@ -1422,6 +1422,25 @@ int ldco_is_userspace(const ldco_context_t *dco)
 	return dco && dco->udco ? 1 : 0;
 }
 
+/* Is the kernel in FIPS mode, where its crypto refuses ChaCha20-Poly1305? */
+static bool kernel_fips(void)
+{
+	FILE *f = fopen("/proc/sys/crypto/fips_enabled", "re");
+	int c = f ? fgetc(f) : '0';
+
+	if (f)
+		fclose(f);
+	return c == '1';
+}
+
+/* Contexts on either backend may exist, so ChaCha20-Poly1305 must suit both */
+int ldco_cipher_supported(ldco_cipher_t cipher)
+{
+	if (cipher == LDCO_CIPHER_CHACHA20_POLY1305 && kernel_fips())
+		return 0;
+	return udco_cipher_supported(cipher);
+}
+
 const char *ldco_get_version(void)
 {
 	if (ldco_backend_userspace())

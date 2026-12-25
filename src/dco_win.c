@@ -24,6 +24,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <winioctl.h>
+#include <bcrypt.h>
 #include <initguid.h> /* define, not declare, the two GUIDs below */
 #include <devguid.h> /* GUID_DEVCLASS_NET */
 #ifdef __MINGW32__
@@ -1424,6 +1425,21 @@ int ldco_is_userspace(const ldco_context_t *dco)
 {
 	(void)dco;
 	return 0;
+}
+
+/* The driver takes ChaCha20-Poly1305 from Windows' CNG, which older versions
+ * lack: ask CNG here, as stock OpenVPN does */
+int ldco_cipher_supported(ldco_cipher_t cipher)
+{
+	BCRYPT_ALG_HANDLE h;
+
+	if (cipher == LDCO_CIPHER_AES_GCM)
+		return 1;
+	if (cipher != LDCO_CIPHER_CHACHA20_POLY1305 ||
+	    BCryptOpenAlgorithmProvider(&h, L"CHACHA20_POLY1305", NULL, 0) < 0)
+		return 0;
+	BCryptCloseAlgorithmProvider(h, 0);
+	return 1;
 }
 
 const char *ldco_get_version(void)

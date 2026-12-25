@@ -48,6 +48,7 @@ static void pick_now(void)
 #define FWD0(fn) (use_udco() ? uw_##fn() : dwin_##fn())
 
 /* clang-format off */
+DECL(int, ldco_cipher_supported, (ldco_cipher_t cipher))
 DECL(int, ldco_del_key, (ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot))
 DECL(int, ldco_del_peer, (ldco_context_t *dco, uint32_t peer_id))
 DECL(void, ldco_free, (ldco_context_t *dco))
@@ -89,6 +90,11 @@ DECL(int, ldco_userspace_attach_tun_fd, (int fd))
 DECL(void, ldco_userspace_defer_tun, (void))
 DECL(void, ldco_userspace_set_tun_fd, (int fd))
 /* clang-format on */
+
+int ldco_cipher_supported(ldco_cipher_t cipher)
+{
+	return FWD(ldco_cipher_supported, cipher);
+}
 
 int ldco_del_key(ldco_context_t *dco, uint32_t peer_id, ldco_key_slot_t slot)
 {
